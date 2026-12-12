@@ -84,11 +84,7 @@ public class Hub extends Service {
       session = "";
       Files.deleteIfExists(sessionFile().toPath());
       addresses();
-      File store = getExternalFilesDir(null);
-      if (store == null) store = getFilesDir();
-      // Keep shared data separate from the private state, including on devices without external
-      // storage.
-      File base = new File(store, "MAX Share");
+      File base = new File(getNoBackupFilesDir(), "MAX Share");
       WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
       multicast = wifi.createMulticastLock("MAXShare:discovery");
       multicast.acquire();
