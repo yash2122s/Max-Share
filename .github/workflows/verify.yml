@@ -11,7 +11,17 @@ jobs:
         with:
           go-version: '1.25.5'
       - run: go vet ./... && go test -race -count=1 -v ./...
+      - name: Build Windows portable and installer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nsis
+          bash scripts/windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
   windows:
+    needs: protocol
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,17 +29,12 @@ jobs:
         with:
           go-version: '1.25.5'
       - run: go test -count=1 ./...
-      - name: Build Windows portable and installer
-        shell: bash
-        run: |
-          export PATH="/c/Program Files (x86)/NSIS:$PATH"
-          bash scripts/windows.sh
-      - name: Run portable and exercise installer and uninstaller
-        run: ./scripts/windows-smoke.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: windows
-          path: dist/*.exe
+          path: dist
+      - name: Run portable and exercise installer and uninstaller
+        run: ./scripts/windows-smoke.ps1
   android:
     runs-on: ubuntu-latest
     steps:

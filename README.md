@@ -11,7 +11,7 @@ On Windows 10/11 x64, double-click **MAX-Share-Windows.exe** for portable use or
 ## First transfer
 
 1. Connect both devices to the same Wi-Fi, Ethernet LAN, or phone hotspot. A router with its internet cable unplugged works. The devices must be able to reach each other.
-2. On either device, open **Devices → Show invitation**. Choose the reachable interface if more than one address appears. On Android, scan it with **Scan QR code**. On Windows, paste the invitation into **Pairing invitation**. Select **Connect**. The QR or copied invitation is a one-use secret valid for three minutes. Both devices become trusted.
+2. On either device, open **Devices → Show invitation**. Choose the reachable interface if more than one address appears. On Android, scan it with **Scan QR code**. On Windows, scan with a webcam, open a saved QR image, or paste the invitation into **Pairing invitation**. Select **Connect**. The QR or copied invitation is a one-use secret valid for three minutes. Both devices become trusted.
 3. On the sender, put files in its **Shared folder**, or change that folder in Settings. On Windows the default is the current user's **MAX Share/Shared** directory. On Android, choose **Settings → Storage access** and grant all-files access to share ordinary folders. Use **Pick shared folder** and **Pick receive folder**, then **Save settings**. Create two separate folders in the system picker if needed. The initial Android folders are in app-specific external storage.
 4. Under **Transfer**, choose the trusted device, select **Send files**, then **Send** beside a file or folder. Use **Browse device → Receive** to pull instead. Trusted peers automatically accept transfers. **Activity** shows progress, decimal MB/s and Mbps, pause/resume and the destination. One MB/s equals eight Mbps.
 5. Received files are stored below **Receive folder/Transfer-…/**. Each job gets its own directory to avoid collisions. Folder hierarchy and empty directories are preserved. Files appear under their final names after SHA-256 verification.
@@ -30,7 +30,7 @@ TLS 1.3 requires a client certificate. Pairing pins the peer certificate in both
 
 The receiver streams 256 KiB to 16 MiB ranges, adapting request length to measured transfer time. Up to three jobs and up to three files per job can run concurrently. One large file uses one sequential range stream. Partial data is scoped to the source path and SHA-256. A paused or interrupted transfer resumes from the bytes on disk and verifies the whole destination before publication. Keep the source file unchanged during transfer. Safe paths and Go's rooted filesystem API constrain remote requests to the shared directory. A removable-volume error can require remounting and selecting Resume.
 
-The initial release uses IPv4 invitations, supports directory nesting to 256 levels, and enumerates selected folder metadata in memory. Windows QR input uses pasted invitation text; Android has a camera scanner. Retry or pair again if IP addresses change across networks that suppress multicast. Device names and discovery alone never establish trust.
+The initial release uses IPv4 invitations, supports directory nesting to 256 levels, and enumerates selected folder metadata in memory. Windows supports webcam scanning and QR image import. Android uses a native camera scanner. Retry or pair again if IP addresses change across networks that suppress multicast. Device names and discovery alone never establish trust.
 
 ## Benchmarks and verification
 
