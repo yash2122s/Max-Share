@@ -28,11 +28,20 @@ import (
 )
 
 type Peer struct{ ID, Name, Addr string }
+type PendingTransfer struct {
+	ID, Peer, PeerName, Mode, Status, JobID string
+	Paths                                   []string
+	FileCount                               int
+	TotalBytes                              int64
+	Created                                 time.Time
+}
 type Config struct {
 	Outgoing           map[string]*Job
 	Name, Share, Inbox string
 	Peers              map[string]Peer
 	Jobs               map[string]*Job
+	AutoAccept         bool
+	SetupDone          bool
 }
 type Engine struct {
 	direct                   *directSession
@@ -40,12 +49,15 @@ type Engine struct {
 	mu                       sync.Mutex
 	cfg                      Config
 	dir, id, session, invite string
+	netMode                  string
 	expires                  time.Time
 	cert                     tls.Certificate
 	port                     int
 	workers                  chan struct{}
 	seen                     map[string]Sight
 	clients                  map[string]*http.Client
+	grants                   map[string]*Grant
+	pending                  map[string]*PendingTransfer
 }
 type Sight struct {
 	Name, Addr string
@@ -116,8 +128,8 @@ func newEngine(dir, base, name string) (*Engine, error) {
 	if e != nil {
 		return nil, e
 	}
-	a := &Engine{probing: map[string]bool{}, dir: dir, id: fingerprint(c.Certificate[0]), cert: c, session: token(32), workers: make(chan struct{}, 3), seen: map[string]Sight{}, clients: map[string]*http.Client{}}
-	a.cfg = Config{map[string]*Job{}, name, filepath.Join(base, "Shared"), filepath.Join(base, "Received"), map[string]Peer{}, map[string]*Job{}}
+	a := &Engine{probing: map[string]bool{}, dir: dir, id: fingerprint(c.Certificate[0]), cert: c, session: token(32), workers: make(chan struct{}, 3), seen: map[string]Sight{}, clients: map[string]*http.Client{}, grants: map[string]*Grant{}, pending: map[string]*PendingTransfer{}}
+	a.cfg = Config{Outgoing: map[string]*Job{}, Name: name, Share: filepath.Join(base, "Shared"), Inbox: filepath.Join(base, "Received"), Peers: map[string]Peer{}, Jobs: map[string]*Job{}}
 	b, e := os.ReadFile(filepath.Join(dir, "config.json"))
 	if e == nil {
 		if e = json.Unmarshal(b, &a.cfg); e != nil {
@@ -297,8 +309,76 @@ func (a *Engine) remote(w http.ResponseWriter, r *http.Request) {
 		reply(w, true)
 		return
 	}
+	if r.URL.Path == "/health" {
+		a.mu.Lock()
+		name, mode := a.cfg.Name, a.netMode
+		a.mu.Unlock()
+		if mode == "" {
+			mode = "LAN"
+		}
+		reply(w, map[string]any{"id": a.id, "name": name, "mode": mode})
+		return
+	}
 	if r.URL.Path == "/job" {
 		a.remoteJob(w, r, p)
+		return
+	}
+	if r.URL.Path == "/offer/request" && r.Method == "POST" {
+		var m struct {
+			Paths      []string
+			FileCount  int
+			TotalBytes int64
+			Mode       string
+		}
+		if decode(r, &m) != nil || len(m.Paths) == 0 || len(m.Paths) > 512 {
+			http.Error(w, "invalid transfer request", 400)
+			return
+		}
+		for _, v := range m.Paths {
+			if !pathOK(v) || v == "." {
+				http.Error(w, "invalid path", 400)
+				return
+			}
+		}
+		a.mu.Lock()
+		auto := a.cfg.AutoAccept
+		a.mu.Unlock()
+		if auto {
+			jid, e := a.enqueueBatch(p.ID, m.Paths, m.Mode)
+			if e != nil {
+				http.Error(w, e.Error(), 400)
+				return
+			}
+			reply(w, map[string]string{"ID": jid, "Status": "accepted", "JobID": jid})
+			return
+		}
+		reqID := token(12)
+		pt := &PendingTransfer{
+			ID: reqID, Peer: p.ID, PeerName: p.Name, Mode: m.Mode,
+			Status: "pending", Paths: m.Paths, FileCount: max(1, m.FileCount),
+			TotalBytes: m.TotalBytes, Created: time.Now(),
+		}
+		a.mu.Lock()
+		a.pending[reqID] = pt
+		a.mu.Unlock()
+		reply(w, map[string]string{"ID": reqID, "Status": "pending"})
+		return
+	}
+	if r.URL.Path == "/offer/status" && r.Method == "GET" {
+		id := r.URL.Query().Get("id")
+		a.mu.Lock()
+		pt := a.pending[id]
+		var snap PendingTransfer
+		ok := pt != nil && pt.Peer == p.ID
+		if ok {
+			snap = *pt
+		}
+		a.mu.Unlock()
+		if !ok {
+			http.Error(w, "unknown transfer request", 404)
+			return
+		}
+		reply(w, snap)
 		return
 	}
 	if r.URL.Path == "/offer" && r.Method == "POST" {
@@ -330,6 +410,10 @@ func (a *Engine) remote(w http.ResponseWriter, r *http.Request) {
 	s := r.URL.Query().Get("path")
 	if !pathOK(s) {
 		http.Error(w, "invalid path", 400)
+		return
+	}
+	if strings.HasPrefix(s, "grant/") {
+		a.serveGranted(w, r, s)
 		return
 	}
 	root, e := os.OpenRoot(share)

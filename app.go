@@ -116,9 +116,19 @@ func (a *Engine) addresses() []string {
 		}
 	}
 
+	hasNonAPIPA := false
+	for _, c := range cands {
+		if !strings.HasPrefix(c.ip, "169.254.") {
+			hasNonAPIPA = true
+			break
+		}
+	}
 	out := []string{}
 	seen := map[string]bool{}
 	for _, c := range cands {
+		if hasNonAPIPA && strings.HasPrefix(c.ip, "169.254.") {
+			continue
+		}
 		if !seen[c.ip] {
 			out = append(out, c.ip)
 			seen[c.ip] = true
@@ -178,7 +188,13 @@ func (a *Engine) discovery() {
 	}
 }
 
-type Input struct{ Peer, Path, Value, ID, Action, Share, Inbox, Name string }
+type Input struct {
+	Peer, Path, Value, ID, Action, Share, Inbox, Name, Mode string
+	Paths                                                   []string
+	TotalBytes                                              int64
+	FileCount                                               int
+	AutoAccept, SetupDone                                   *bool
+}
 
 func validateFolders(dir, share, inbox string) error {
 	var paths []string
@@ -250,7 +266,27 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		for k, v := range a.cfg.Peers {
 			peers[k] = v
 		}
-		return map[string]any{"name": a.cfg.Name, "peers": peers, "jobs": jobs, "seen": seen, "share": a.cfg.Share, "inbox": a.cfg.Inbox, "ips": a.addresses()}, nil
+		pending := []PendingTransfer{}
+		for _, pt := range a.pending {
+			if pt.Status == "pending" {
+				pending = append(pending, *pt)
+			}
+		}
+		sort.Slice(pending, func(i, k int) bool { return pending[i].Created.After(pending[k].Created) })
+		return map[string]any{
+			"name":       a.cfg.Name,
+			"peers":      peers,
+			"jobs":       jobs,
+			"seen":       seen,
+			"pending":    pending,
+			"share":      a.cfg.Share,
+			"inbox":      a.cfg.Inbox,
+			"ips":        a.addresses(),
+			"autoAccept": a.cfg.AutoAccept,
+			"setupDone":  a.cfg.SetupDone,
+			"platform":   runtime.GOOS,
+			"netMode":    a.netMode,
+		}, nil
 	case "invite":
 		ips := a.addresses()
 		if len(ips) == 0 {
@@ -324,7 +360,74 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		a.cfg.Name = in.Name
 		a.cfg.Share = in.Share
 		a.cfg.Inbox = in.Inbox
+		if in.AutoAccept != nil {
+			a.cfg.AutoAccept = *in.AutoAccept
+		}
+		if in.SetupDone != nil {
+			a.cfg.SetupDone = *in.SetupDone
+		}
 		return true, a.save()
+	case "setup":
+		a.mu.Lock()
+		if in.Name != "" && len(in.Name) <= 120 {
+			a.cfg.Name = in.Name
+		}
+		if in.Inbox != "" {
+			if e := validateFolders(a.dir, a.cfg.Share, in.Inbox); e == nil {
+				a.cfg.Inbox = in.Inbox
+			}
+		}
+		if in.AutoAccept != nil {
+			a.cfg.AutoAccept = *in.AutoAccept
+		}
+		if in.SetupDone != nil {
+			a.cfg.SetupDone = *in.SetupDone
+		} else {
+			a.cfg.SetupDone = true
+		}
+		e := a.save()
+		a.mu.Unlock()
+		return true, e
+	case "netmode":
+		a.mu.Lock()
+		a.netMode = in.Mode
+		a.mu.Unlock()
+		return true, nil
+	case "localfs":
+		return a.localBrowse(in)
+	case "incoming":
+		a.mu.Lock()
+		pt := a.pending[in.ID]
+		if pt == nil || pt.Status != "pending" {
+			a.mu.Unlock()
+			return nil, errors.New("transfer request no longer pending")
+		}
+		if in.Action == "reject" {
+			pt.Status = "rejected"
+			a.mu.Unlock()
+			return map[string]string{"Status": "rejected"}, nil
+		}
+		peerID, paths, mode := pt.Peer, append([]string(nil), pt.Paths...), pt.Mode
+		a.mu.Unlock()
+		jid, e := a.enqueueBatch(peerID, paths, mode)
+		if e != nil {
+			return nil, e
+		}
+		a.mu.Lock()
+		pt.Status = "accepted"
+		pt.JobID = jid
+		a.mu.Unlock()
+		return map[string]string{"Status": "accepted", "JobID": jid}, nil
+	case "firewall":
+		if runtime.GOOS != "windows" {
+			return map[string]any{"ok": true, "note": "Not required on this platform"}, nil
+		}
+		exe, _ := os.Executable()
+		out, e := exec.Command("netsh", "advfirewall", "firewall", "show", "rule", "name=MAX Share").CombinedOutput()
+		if e == nil && strings.Contains(string(out), "MAX Share") {
+			return map[string]any{"ok": true, "note": "Windows Firewall rule active for MAX Share"}, nil
+		}
+		return map[string]any{"ok": false, "exe": exe, "note": "Allow MAX Share through Windows Firewall when prompted, or allow private/public TCP port 43976 in Windows Defender Firewall."}, nil
 	case "outControl":
 		return true, a.outControl(ctx, in)
 	case "control":
@@ -367,6 +470,97 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		return nil, errors.New("pair a device first")
 	}
 	switch cmd {
+	case "verify":
+		vctx, vcancel := context.WithTimeout(ctx, 5*time.Second)
+		defer vcancel()
+		r, e := a.request(vctx, p, "/health", nil, nil)
+		if e != nil {
+			return nil, e
+		}
+		defer r.Body.Close()
+		var h map[string]any
+		if e = json.NewDecoder(r.Body).Decode(&h); e != nil {
+			return nil, e
+		}
+		return h, nil
+	case "sendBatch":
+		items := in.Paths
+		if len(items) == 0 && in.Path != "" {
+			items = []string{in.Path}
+		}
+		granted, e := a.registerGrant(items)
+		if e != nil {
+			return nil, e
+		}
+		mode := in.Mode
+		if in.Action == "hotspot" {
+			if e := a.prepareSend(ctx, p); e != nil {
+				return nil, e
+			}
+			p, ok = a.peer(in.Peer)
+			if !ok {
+				return nil, errors.New("trust revoked")
+			}
+			if mode == "" {
+				mode = "Direct Hotspot"
+			}
+		} else if mode == "" {
+			mode = "LAN"
+		}
+		r, e := a.request(ctx, p, "/offer/request", nil, map[string]any{
+			"Paths":      granted,
+			"FileCount":  max(len(granted), in.FileCount),
+			"TotalBytes": in.TotalBytes,
+			"Mode":       mode,
+		})
+		if e != nil {
+			return nil, e
+		}
+		defer r.Body.Close()
+		var res struct {
+			ID, Status, JobID string
+		}
+		if e = json.NewDecoder(r.Body).Decode(&res); e != nil {
+			return nil, e
+		}
+		if res.Status == "accepted" && res.JobID != "" {
+			label := displayNameForItem(granted[0])
+			if len(granted) > 1 {
+				label = fmt.Sprintf("%s (+%d more)", label, len(granted)-1)
+			}
+			a.mu.Lock()
+			j := &Job{ID: res.JobID, Peer: p.ID, Path: label, Mode: mode, State: "Queued", Outgoing: true, Created: time.Now()}
+			a.cfg.Outgoing[res.JobID] = j
+			e = a.save()
+			a.mu.Unlock()
+			go a.follow(j)
+		}
+		return res, e
+	case "sendStatus":
+		r, e := a.request(ctx, p, "/offer/status", url.Values{"id": {in.ID}}, nil)
+		if e != nil {
+			return nil, e
+		}
+		defer r.Body.Close()
+		var pt PendingTransfer
+		if e = json.NewDecoder(r.Body).Decode(&pt); e != nil {
+			return nil, e
+		}
+		if pt.Status == "accepted" && pt.JobID != "" {
+			a.mu.Lock()
+			if a.cfg.Outgoing[pt.JobID] == nil {
+				label := displayNameForItem(pt.Paths[0])
+				if len(pt.Paths) > 1 {
+					label = fmt.Sprintf("%s (+%d more)", label, len(pt.Paths)-1)
+				}
+				j := &Job{ID: pt.JobID, Peer: p.ID, Path: label, Mode: pt.Mode, State: "Queued", Outgoing: true, Created: time.Now()}
+				a.cfg.Outgoing[pt.JobID] = j
+				_ = a.save()
+				go a.follow(j)
+			}
+			a.mu.Unlock()
+		}
+		return pt, nil
 	case "browse":
 		var ls []Entry
 		e := a.getJSON(ctx, p, "/list", in.Path, &ls)

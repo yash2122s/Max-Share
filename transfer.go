@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -27,6 +28,9 @@ type Meta struct {
 type Job struct {
 	Outgoing                            bool
 	ID, Peer, Path, Dest, State, Detail string
+	Mode                                string
+	Verified                            bool
+	Items                               []string
 	Bytes, Total                        int64
 	Speed                               float64
 	Created                             time.Time
@@ -71,14 +75,33 @@ func (a *Engine) recordBytes(j *Job, n int64) {
 	a.mu.Unlock()
 }
 func (a *Engine) enqueue(peer, s string) (string, error) {
+	return a.enqueueBatch(peer, []string{s}, "LAN")
+}
+
+func displayNameForItem(s string) string {
+	b := path.Base(s)
+	if strings.HasPrefix(s, "grant/") {
+		if i := strings.IndexByte(b, '-'); i >= 0 && i+1 < len(b) {
+			return b[i+1:]
+		}
+	}
+	return b
+}
+
+func (a *Engine) enqueueBatch(peer string, items []string, mode string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !pathOK(s) || s == "." {
+	if len(items) == 0 {
 		return "", errors.New("select a file or folder")
+	}
+	for _, s := range items {
+		if !pathOK(s) || s == "." {
+			return "", errors.New("select a file or folder")
+		}
 	}
 	active := 0
 	for _, j := range a.cfg.Jobs {
-		if j.State != "Complete" && j.State != "Failed" {
+		if j.State != "Complete" && j.State != "Failed" && j.State != "Cancelled" {
 			active++
 		}
 	}
@@ -89,7 +112,14 @@ func (a *Engine) enqueue(peer, s string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	j := &Job{ID: token(12), Peer: peer, Path: s, Dest: dest, State: "Queued", Created: time.Now()}
+	label := displayNameForItem(items[0])
+	if len(items) > 1 {
+		label = fmt.Sprintf("%s (+%d more)", label, len(items)-1)
+	}
+	if mode == "" {
+		mode = "LAN"
+	}
+	j := &Job{ID: token(12), Peer: peer, Path: label, Items: append([]string(nil), items...), Dest: dest, Mode: mode, State: "Queued", Created: time.Now()}
 	a.cfg.Jobs[j.ID] = j
 	if e = a.save(); e != nil {
 		delete(a.cfg.Jobs, j.ID)
@@ -117,12 +147,13 @@ func (a *Engine) run(j *Job) {
 		j.running = false
 		j.cancel = nil
 		j.Speed = 0
-		if j.State != "Paused" {
+		if j.State != "Paused" && j.State != "Cancelled" {
 			if err != nil {
 				j.State = "Failed"
 				j.Detail = err.Error()
 			} else {
 				j.State = "Complete"
+				j.Verified = true
 				j.Detail = ""
 			}
 		}
@@ -185,8 +216,14 @@ func (a *Engine) control(id, cmd string) error {
 	if j == nil {
 		return errors.New("unknown transfer")
 	}
-	if cmd == "pause" && j.State != "Complete" {
+	if cmd == "pause" && j.State != "Complete" && j.State != "Cancelled" {
 		j.State = "Paused"
+		if j.cancel != nil {
+			j.cancel()
+		}
+	} else if cmd == "cancel" && j.State != "Complete" && j.State != "Cancelled" {
+		j.State = "Cancelled"
+		j.Speed = 0
 		if j.cancel != nil {
 			j.cancel()
 		}
@@ -265,8 +302,14 @@ func (a *Engine) fetchTree(ctx context.Context, j *Job, p Peer) error {
 		}
 		return nil
 	}
-	if e = visit(j.Path, path.Base(j.Path), 0); e != nil {
-		return e
+	items := j.Items
+	if len(items) == 0 {
+		items = []string{j.Path}
+	}
+	for _, item := range items {
+		if e = visit(item, displayNameForItem(item), 0); e != nil {
+			return e
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

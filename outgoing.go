@@ -44,7 +44,7 @@ func (a *Engine) follow(j *Job) {
 		peer, id := j.Peer, j.ID
 		old := j.State
 		a.mu.Unlock()
-		if old == "Complete" {
+		if old == "Complete" || old == "Cancelled" {
 			return
 		}
 		p, ok := a.peer(peer)
@@ -66,6 +66,10 @@ func (a *Engine) follow(j *Job) {
 			j.Total = update.Total
 			j.Bytes = update.Bytes
 			j.Speed = update.Speed
+			j.Verified = update.Verified
+			if update.Mode != "" {
+				j.Mode = update.Mode
+			}
 		} else {
 			j.State = "Waiting for receiver"
 			j.Speed = 0
@@ -73,7 +77,7 @@ func (a *Engine) follow(j *Job) {
 		if old != j.State {
 			_ = a.save()
 		}
-		done := j.State == "Complete"
+		done := j.State == "Complete" || j.State == "Cancelled"
 		a.mu.Unlock()
 		if done {
 			return

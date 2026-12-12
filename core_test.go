@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -364,5 +365,123 @@ func TestAddressesPrioritization(t *testing.T) {
 	}
 	if ips[0] != "192.168.0.110" {
 		t.Fatalf("expected primary LAN IP 192.168.0.110 first, got %v", ips)
+	}
+	for _, ip := range ips {
+		if strings.HasPrefix(ip, "169.254.") {
+			t.Fatalf("expected APIPA 169.254.x.x excluded when valid LAN IP exists, got %v", ips)
+		}
+	}
+}
+
+func TestHealthVerifyAndIncomingConfirm(t *testing.T) {
+	sender, sAddr := node(t)
+	receiver, rAddr := node(t)
+	pairNodes(t, receiver, sender, rAddr)
+	pairNodes(t, sender, receiver, sAddr)
+
+	// 1. Verify handshake
+	v, err := sender.action(t.Context(), "verify", Input{Peer: receiver.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hm := v.(map[string]any)
+	if hm["id"] != receiver.id {
+		t.Fatalf("expected receiver id %s, got %v", receiver.id, hm["id"])
+	}
+
+	// 2. Grant multi-file batch from outside Share
+	extDir := t.TempDir()
+	f1 := filepath.Join(extDir, "alpha.bin")
+	f2 := filepath.Join(extDir, "beta.bin")
+	if err := os.WriteFile(f1, bytes.Repeat([]byte("A"), 128<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, bytes.Repeat([]byte("B"), 64<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resAny, err := sender.action(t.Context(), "sendBatch", Input{
+		Peer:       receiver.id,
+		Paths:      []string{f1, f2},
+		FileCount:  2,
+		TotalBytes: (128 + 64) << 10,
+		Action:     "lan",
+		Mode:       "LAN",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resJSON, _ := json.Marshal(resAny)
+	var reqRes struct {
+		ID, Status string
+	}
+	_ = json.Unmarshal(resJSON, &reqRes)
+	if reqRes.Status != "pending" || reqRes.ID == "" {
+		t.Fatalf("expected pending confirmation, got %+v", reqRes)
+	}
+
+	// 3. Receiver accepts incoming transfer
+	accAny, err := receiver.action(t.Context(), "incoming", Input{ID: reqRes.ID, Action: "accept"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accMap := accAny.(map[string]string)
+	jobID := accMap["JobID"]
+	if accMap["Status"] != "accepted" || jobID == "" {
+		t.Fatalf("expected accepted job, got %v", accMap)
+	}
+
+	// 4. Wait for completion and SHA-256 verification
+	j := waitFor(t, receiver, jobID, "Complete")
+	if !j.Verified {
+		t.Fatal("expected SHA-256 Verified=true on completed job")
+	}
+
+	// 5. Reject and Cancel paths
+	res2, err := sender.action(t.Context(), "sendBatch", Input{
+		Peer:  receiver.id,
+		Paths: []string{f1},
+		Mode:  "LAN",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := json.Marshal(res2)
+	var r2 struct{ ID string }
+	_ = json.Unmarshal(b2, &r2)
+	if _, err := receiver.action(t.Context(), "incoming", Input{ID: r2.ID, Action: "reject"}); err != nil {
+		t.Fatal(err)
+	}
+	stAny, err := sender.action(t.Context(), "sendStatus", Input{Peer: receiver.id, ID: r2.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stAny.(PendingTransfer).Status != "rejected" {
+		t.Fatalf("expected rejected status, got %+v", stAny)
+	}
+}
+
+func TestLocalBrowseSortAndError(t *testing.T) {
+	a, _ := node(t)
+	d := t.TempDir()
+	_ = os.WriteFile(filepath.Join(d, "z.txt"), []byte("12"), 0o600)
+	_ = os.WriteFile(filepath.Join(d, "a.jpg"), []byte("12345"), 0o600)
+
+	res, err := a.localBrowse(Input{Path: d, ID: "size"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := res.(map[string]any)
+	items := m["items"].([]LocalItem)
+	if len(items) != 2 || items[0].Name != "a.jpg" {
+		t.Fatalf("expected a.jpg first when sorted by size, got %+v", items)
+	}
+
+	bad, err := a.localBrowse(Input{Path: filepath.Join(d, "nonexistent")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad.(map[string]any)["error"] == "" {
+		t.Fatal("expected clear error message for inaccessible folder")
 	}
 }

@@ -1,7 +1,283 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MAX Share</title><link rel="stylesheet" href="/style.css"><script defer src="/ui.js"></script><script defer src="/jsQR.js"></script><script defer src="/qr.js"></script></head><body><header><strong><i>⇄</i> MAX Share</strong><button id="theme" aria-label="Switch theme">◐</button></header><main><section class="hero"><small>WORKSPACE</small><h1 id="name">MAX Share</h1><span id="address"></span></section>
-<nav><button data-tab="transfer" class="active">Transfer</button><button data-tab="devices">Devices</button><button data-tab="activity">Activity</button><button data-tab="settings">Settings</button></nav>
-<section id="transfer"><h2>File transfer</h2><label>Trusted device<select id="peer"></select></label><label>Send connection<select id="linkmode"><option value="hotspot">Automatic hotspot</option><option value="lan">Existing LAN</option></select></label><div class="bar"><button id="local">Send files</button><button id="browse">Browse device</button></div><div id="files"></div></section>
-<section id="devices" hidden><h2>Pair a device</h2><p>An invitation grants access to your shared folder and lets the device send files. Invitations work once and expire after three minutes.</p><label>Network address<select id="ip"></select></label><button id="invite">Show invitation</button><div id="inv"></div><label>Pairing invitation<input id="code" autocomplete="off" placeholder="Paste maxshare invitation"></label><div class="bar"><button id="pair">Connect</button><button id="qrimage">Open QR image</button><button id="cam">Scan with camera</button><button id="scan" hidden>Scan QR code</button></div><input id="qrfile" type="file" accept="image/*" hidden><video id="camera" muted playsinline hidden></video><h3>Nearby devices</h3><div id="seen"></div><h3>Trusted devices</h3><div id="trusted"></div></section>
-<section id="activity" hidden><h2>Transfer activity</h2><p>Track sent and received files.</p><div id="jobs"></div></section>
-<section id="settings" hidden><h2>Device settings</h2><label>Device name<input id="devname"></label><label>Shared folder<input id="share"></label><label>Receive folder<input id="inbox"></label><button id="save">Save settings</button><div id="android" hidden><h3>Android connections and storage</h3><div class="bar"><button id="folder-share">Pick shared folder</button><button id="folder-inbox">Pick receive folder</button><button id="boot">Toggle start after reboot</button><button id="access">Storage access</button><button id="hotspot">Local hotspot</button><button id="direct">Wi-Fi Direct group</button><button id="join">Join Direct peer</button></div></div><h3>Benchmarks</h3><p>Test 64 MiB on the receive volume or through the selected trusted device.</p><div class="bar"><button id="storage">Storage write</button><button id="network">Network download</button></div><output id="bench"></output><h3>Background service</h3><button id="quit">Stop MAX Share</button></section>
-</main><div role="status" id="notice" hidden></div></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MAX Share</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/ui.js"></script>
+  <script defer src="/jsQR.js"></script>
+  <script defer src="/qr.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="logo">⇄</span>
+      <div>
+        <strong>MAX Share</strong>
+        <small id="hdrStatus">Ready</small>
+      </div>
+    </div>
+    <div class="hdr-actions">
+      <button id="theme" class="icon-btn" aria-label="Switch theme" title="Theme">◐</button>
+      <button id="hdrSettings" class="icon-btn" aria-label="Settings" title="Settings">⚙</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Incoming transfer confirmation banner (shown anywhere when a sender requests transfer) -->
+    <section id="incomingBanner" class="card accent-card" hidden>
+      <h2>Incoming transfer</h2>
+      <div id="incomingList"></div>
+    </section>
+
+    <!-- First-Run Setup Wizard -->
+    <section id="setupWizard" class="card" hidden>
+      <div class="wizard-head">
+        <small id="setupStepLabel">STEP 1 OF 7</small>
+        <h2 id="setupTitle">Welcome to MAX Share</h2>
+      </div>
+      <p id="setupDesc"></p>
+      <div id="setupBody"></div>
+      <div class="bar wizard-actions">
+        <button id="setupSkip" class="ghost">Skip</button>
+        <button id="setupAction" class="primary">Continue</button>
+      </div>
+    </section>
+
+    <!-- Primary Navigation -->
+    <nav id="mainNav">
+      <button data-tab="home" class="active">Home</button>
+      <button data-tab="transfers">Transfers <span id="activeBadge" class="badge" hidden>0</span></button>
+      <button data-tab="devices">Devices</button>
+      <button data-tab="settings">Settings</button>
+    </nav>
+
+    <!-- HOME -->
+    <section id="home" class="card">
+      <div class="home-hero">
+        <div class="home-logo">⇄</div>
+        <h1 id="homeDeviceName">MAX Share</h1>
+        <p id="homeNetStatus" class="status-pill">Checking network…</p>
+      </div>
+      <div class="big-actions">
+        <button id="goSend" class="big-btn send-btn">
+          <span class="big-icon">↑</span>
+          <span>
+            <strong>Send</strong>
+            <small>Share files &amp; folders fast</small>
+          </span>
+        </button>
+        <button id="goReceive" class="big-btn recv-btn">
+          <span class="big-icon">↓</span>
+          <span>
+            <strong>Receive</strong>
+            <small>Wait for incoming files</small>
+          </span>
+        </button>
+      </div>
+      <div class="home-footer">
+        <button id="goHistory" class="ghost">Transfer history</button>
+        <button id="goSetup" class="ghost">Setup check</button>
+      </div>
+    </section>
+
+    <!-- GUIDED SEND FLOW -->
+    <section id="sendFlow" class="card" hidden>
+      <div class="flow-head">
+        <button id="sendBack" class="ghost">← Back</button>
+        <h2 id="sendStepTitle">Send files</h2>
+      </div>
+
+      <!-- Step 1: Permissions & Wi-Fi -->
+      <div id="sendStep1" hidden>
+        <p>MAX Share needs Wi-Fi and nearby-device access to find receivers.</p>
+        <div id="sendPermList" class="checklist"></div>
+        <div class="bar">
+          <button id="sendOpenWifi" class="ghost" hidden>Turn on Wi-Fi</button>
+          <button id="sendGrantNearby" class="primary" hidden>Allow nearby devices</button>
+          <button id="sendStep1Next" class="primary">Continue</button>
+        </div>
+      </div>
+
+      <!-- Step 2: Find receiver -->
+      <div id="sendStep2" hidden>
+        <p>Select a nearby MAX Share receiver or scan their QR code.</p>
+        <div class="bar">
+          <button id="sendRescan" class="ghost">Scan again</button>
+          <button id="sendScanQR" class="ghost">Scan QR</button>
+          <button id="sendConnectTab" class="ghost">Connect device</button>
+        </div>
+        <div id="sendReceivers" class="list"></div>
+      </div>
+
+      <!-- Step 3: Connecting & Verify -->
+      <div id="sendStep3" hidden>
+        <div class="center-box">
+          <div class="spinner" id="sendSpinner"></div>
+          <h3 id="sendConnectingTitle">Connecting…</h3>
+          <p id="sendConnectingSub">Verifying receiver identity and link quality.</p>
+          <div class="bar" id="sendConnActions" hidden>
+            <button id="sendRetryConn" class="primary">Retry</button>
+            <button id="sendChangeDev" class="ghost">Change device</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 4: Modern Multi-File & Folder Picker -->
+      <div id="sendStep4" hidden>
+        <div class="picker-toolbar">
+          <select id="pickStorage" aria-label="Storage location"></select>
+          <select id="pickSort" aria-label="Sort by">
+            <option value="name">Sort: Name</option>
+            <option value="size">Sort: Size</option>
+            <option value="date">Sort: Date</option>
+            <option value="type">Sort: Type</option>
+          </select>
+        </div>
+        <div class="picker-search">
+          <input id="pickSearch" type="search" placeholder="Search files and folders…">
+          <button id="pickSelectAll" class="ghost">Select all</button>
+          <button id="pickSafFiles" class="ghost" hidden>System picker</button>
+        </div>
+        <div class="cats" id="pickCats">
+          <button data-cat="all" class="active">All</button>
+          <button data-cat="photos">Photos</button>
+          <button data-cat="videos">Videos</button>
+          <button data-cat="music">Music</button>
+          <button data-cat="apps">Apps/APKs</button>
+          <button data-cat="documents">Documents</button>
+          <button data-cat="other">Other</button>
+        </div>
+        <div class="picker-crumb">
+          <button id="pickUp" class="ghost">↑ Up</button>
+          <span id="pickPath"></span>
+        </div>
+        <div id="pickList" class="list"></div>
+
+        <div id="pickSelectedBar" class="selected-bar" hidden>
+          <div>
+            <strong id="pickSummary">0 items selected</strong>
+            <div id="pickChips" class="chips"></div>
+          </div>
+          <button id="sendConfirmBtn" class="primary">Send now</button>
+        </div>
+
+        <div id="sendWaitingAccept" class="center-box" hidden>
+          <div class="spinner"></div>
+          <h3>Waiting for receiver to accept…</h3>
+          <p id="sendWaitSub">Ask the receiver to tap Accept.</p>
+          <button id="sendCancelWait" class="ghost">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- GUIDED RECEIVE FLOW -->
+    <section id="receiveFlow" class="card" hidden>
+      <div class="flow-head">
+        <button id="recvBack" class="ghost">← Cancel</button>
+        <h2>Receive files</h2>
+      </div>
+      <div id="recvStep1" hidden>
+        <p>Checking permissions and receive storage space…</p>
+        <div id="recvPermList" class="checklist"></div>
+        <div class="bar">
+          <button id="recvStartBtn" class="primary">Start receiving</button>
+        </div>
+      </div>
+      <div id="recvWaiting" class="center-box" hidden>
+        <span id="recvModeBadge" class="status-pill">Preparing connection…</span>
+        <h3>Ready to receive</h3>
+        <p id="recvDeviceLabel"></p>
+        <div id="recvQR"></div>
+        <p id="recvInstructions" class="muted"></p>
+        <p id="recvFreeSpace" class="muted"></p>
+        <button id="recvStopBtn" class="ghost">Stop receiving</button>
+      </div>
+    </section>
+
+    <!-- TRANSFERS -->
+    <section id="transfers" class="card" hidden>
+      <h2>Transfers</h2>
+      <p class="muted">Live progress and completed transfer history.</p>
+      <div id="jobs"></div>
+    </section>
+
+    <!-- DEVICES (Connect device) -->
+    <section id="devices" class="card" hidden>
+      <h2>Connect device</h2>
+      <p class="muted">Pair once using QR code or invitation code. Devices stay trusted for fast future transfers.</p>
+      <div class="bar">
+        <button id="invite" class="primary">Show my QR code</button>
+        <button id="scan" class="ghost" hidden>Scan QR</button>
+        <button id="qrimage" class="ghost">QR from image</button>
+        <button id="cam" class="ghost">Camera scan</button>
+      </div>
+      <div id="inv"></div>
+      <label>Or paste pairing code
+        <div class="bar">
+          <input id="code" autocomplete="off" placeholder="maxshare:...">
+          <button id="pair" class="primary">Connect</button>
+        </div>
+      </label>
+      <input id="qrfile" type="file" accept="image/*" hidden>
+      <video id="camera" muted playsinline hidden></video>
+      <h3>Nearby MAX Share devices</h3>
+      <div id="seen"></div>
+      <h3>Trusted devices</h3>
+      <div id="trusted"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="settings" class="card" hidden>
+      <h2>Settings</h2>
+      <label>Device name
+        <input id="devname">
+      </label>
+      <label>Receive folder
+        <input id="inbox">
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="autoAccept">
+        <span>Automatically accept transfers from trusted devices</span>
+      </label>
+      <div class="bar">
+        <button id="save" class="primary">Save settings</button>
+        <button id="folder-inbox" class="ghost" hidden>Pick receive folder</button>
+      </div>
+
+      <details class="advanced">
+        <summary>Advanced &amp; Diagnostics</summary>
+        <label>Shared folder
+          <input id="share">
+        </label>
+        <div id="android" hidden>
+          <div class="bar">
+            <button id="folder-share" class="ghost">Pick shared folder</button>
+            <button id="access" class="ghost">Full storage access</button>
+            <button id="safTreeBtn" class="ghost">Add SAF folder</button>
+            <button id="boot" class="ghost">Toggle start after reboot</button>
+          </div>
+        </div>
+        <div id="winFirewallBox" hidden>
+          <button id="checkFirewall" class="ghost">Check Windows Firewall</button>
+          <p id="firewallNote" class="muted"></p>
+        </div>
+        <h4>Network addresses</h4>
+        <p id="advIps" class="muted"></p>
+        <h4>Benchmarks</h4>
+        <div class="bar">
+          <select id="benchPeer" aria-label="Benchmark peer"></select>
+          <button id="storage" class="ghost">Storage write</button>
+          <button id="network" class="ghost">Network speed</button>
+        </div>
+        <output id="bench"></output>
+        <h4>Background service</h4>
+        <button id="quit" class="ghost">Stop MAX Share</button>
+      </details>
+    </section>
+  </main>
+
+  <div role="status" id="notice" hidden></div>
+</body>
+</html>

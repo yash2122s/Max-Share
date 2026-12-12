@@ -1,8 +1,11 @@
 # MAX Share — Project State
 
 ## Current Status
-- **Base Release**: `v0.2.0` (commit `e42c1fa`)
-- **Active Work**: Phase 1 (Critical Connection Fixes) & Phase 2 (Transfer Engine Performance)
+- **Active Release**: `v0.3.0`
+- **Completed**: Guided Send/Receive UX, 7-step First-Run Setup Wizard, Android full-storage & SAF zero-copy streaming (`StorageBridge.java`), 5 GHz-preferred Wi-Fi Direct / Hotspot with honest band reporting, receiver Accept/Reject confirmation, job Cancel + SHA-256 Verified state, and preserved 6-worker / 16 MiB high-speed transfer engine.
+
+## Verification
+- Automated Go unit/integration suite (`go test -race -count=1 ./...`), Windows portable/installer smoke (`windows-smoke.ps1`), and Android APK build + emulator smoke (`android-smoke.sh`) run via `.github/workflows/verify.yml`.
 
 ## Completed Changes
 1. **Smart IP Selection (`app.go:addresses`)**:
