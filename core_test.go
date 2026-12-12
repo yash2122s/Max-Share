@@ -351,3 +351,18 @@ func TestHotspotRouteProof(t *testing.T) {
 		t.Fatal("receiver did not select authenticated hotspot path")
 	}
 }
+
+func TestAddressesPrioritization(t *testing.T) {
+	dir := t.TempDir()
+	e := &Engine{dir: dir}
+	if err := os.WriteFile(filepath.Join(dir, "interfaces"), []byte("169.254.243.95 192.168.56.1 192.168.137.1 192.168.0.110"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ips := e.addresses()
+	if len(ips) == 0 {
+		t.Fatal("expected at least one address")
+	}
+	if ips[0] != "192.168.0.110" {
+		t.Fatalf("expected primary LAN IP 192.168.0.110 first, got %v", ips)
+	}
+}

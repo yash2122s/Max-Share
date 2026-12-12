@@ -326,8 +326,15 @@ func (a *Engine) fetchFile(ctx context.Context, j *Job, p Peer, root, stage *os.
 	a.mu.Lock()
 	j.Bytes += offset
 	a.mu.Unlock()
-	block := int64(4 << 20)
-	buf := make([]byte, 256<<10)
+	block := int64(8 << 20)
+	buf := make([]byte, 1<<20)
+	if t.m.Size-offset >= 16<<20 {
+		if e := a.fetchParallel(ctx, j, p, f, t.s, offset, t.m.Size); e != nil {
+			_ = f.Truncate(offset)
+			return e
+		}
+		offset = t.m.Size
+	}
 	for offset < t.m.Size {
 		n := min(block, t.m.Size-offset)
 		start := time.Now()
@@ -359,7 +366,7 @@ func (a *Engine) fetchFile(ctx context.Context, j *Job, p Peer, root, stage *os.
 			j.sampleBytes = 0
 		}
 		a.mu.Unlock()
-		block = max(256<<10, min(16<<20, int64(rate*.16)))
+		block = max(1<<20, min(32<<20, int64(rate*.25)))
 	}
 	if e = f.Sync(); e != nil {
 		return e
@@ -380,4 +387,119 @@ func (a *Engine) fetchFile(ctx context.Context, j *Job, p Peer, root, stage *os.
 		return ctx.Err()
 	}
 	return root.Rename(filepath.Join(filepath.Base(stage.Name()), part), filepath.FromSlash(t.local))
+}
+
+var transferBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1<<20)
+		return &b
+	},
+}
+
+func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, remotePath string, offset, size int64) error {
+	type chunk struct {
+		off, n int64
+	}
+	const chunkSize = int64(8 << 20)
+	ch := make(chan chunk, 8)
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	setErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+			cancel()
+		}
+		errMu.Unlock()
+	}
+
+	workers := 4
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			bp := transferBufPool.Get().(*[]byte)
+			buf := *bp
+			defer transferBufPool.Put(bp)
+
+			for c := range ch {
+				if pctx.Err() != nil {
+					return
+				}
+				r, e := a.request(pctx, p, "/read", url.Values{"path": {remotePath}, "offset": {fmt.Sprint(c.off)}, "n": {fmt.Sprint(c.n)}}, nil)
+				if e != nil {
+					setErr(e)
+					return
+				}
+				if r.ContentLength != c.n {
+					r.Body.Close()
+					setErr(errors.New("source length changed"))
+					return
+				}
+				pos := c.off
+				rem := c.n
+				for rem > 0 {
+					toRead := int64(len(buf))
+					if rem < toRead {
+						toRead = rem
+					}
+					nr, re := io.ReadFull(r.Body, buf[:toRead])
+					if nr > 0 {
+						nw, we := f.WriteAt(buf[:nr], pos)
+						if we != nil {
+							r.Body.Close()
+							setErr(we)
+							return
+						}
+						if nw != nr {
+							r.Body.Close()
+							setErr(io.ErrShortWrite)
+							return
+						}
+						pos += int64(nw)
+						rem -= int64(nw)
+						a.mu.Lock()
+						j.Bytes += int64(nw)
+						j.sampleBytes += int64(nw)
+						if dt := time.Since(j.sample); dt >= 150*time.Millisecond {
+							j.Speed = float64(j.sampleBytes) / dt.Seconds()
+							j.sample = time.Now()
+							j.sampleBytes = 0
+						}
+						a.mu.Unlock()
+					}
+					if re != nil {
+						r.Body.Close()
+						setErr(re)
+						return
+					}
+				}
+				r.Body.Close()
+			}
+		}()
+	}
+
+	for off := offset; off < size; off += chunkSize {
+		n := min(chunkSize, size-off)
+		select {
+		case <-pctx.Done():
+			break
+		case ch <- chunk{off: off, n: n}:
+		}
+		if pctx.Err() != nil {
+			break
+		}
+	}
+	close(ch)
+	wg.Wait()
+	return firstErr
 }

@@ -90,6 +90,7 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 			return
 		}
 		cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
+		hideWindow(cmd)
 		cmd.Env = append(os.Environ(), "MAX_SHARE_AP="+string(b), "MAX_SHARE_PARENT="+strconv.Itoa(os.Getpid()))
 		if e := cmd.Run(); e != nil && ctx.Err() == nil {
 			a.failDirect(s, fmt.Errorf("Windows hotspot unavailable: %w", e))
@@ -130,7 +131,7 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 			continue
 		}
 		p := Peer{ID: s.Peer, Addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(v.Proxy))}
-		attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+		attempt, cancel := context.WithTimeout(ctx, 7*time.Second)
 		r, e := a.request(attempt, p, "/direct/ready", nil, map[string]any{"Nonce": s.Plan.Nonce, "Port": a.port})
 		if e == nil {
 			r.Body.Close()
@@ -147,6 +148,11 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 		if time.Since(s.Started) > 100*time.Second {
 			a.failDirect(s, e)
 			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(300 * time.Millisecond):
 		}
 	}
 }
@@ -191,8 +197,38 @@ func (a *Engine) directRemote(w http.ResponseWriter, r *http.Request, p Peer) {
 func (a *Engine) prepareSend(ctx context.Context, p Peer) error {
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
+	host := runtime.GOOS == "windows"
+	a.mu.Lock()
+	s := a.direct
+	reuse := s != nil && s.Peer == p.ID && s.Addr != "" && s.Failure == "" && s.Plan.Host == host
+	savedPeer := a.cfg.Peers[p.ID]
+	a.mu.Unlock()
+	if reuse {
+		pingCtx, pingCancel := context.WithTimeout(ctx, 3*time.Second)
+		pr, pe := a.request(pingCtx, p, "/ping", nil, nil)
+		if pe == nil {
+			pr.Body.Close()
+			pingCancel()
+			return nil
+		}
+		pingCancel()
+		// Stale direct session: clear it and fall back to saved LAN address.
+		a.mu.Lock()
+		if a.direct == s {
+			s.stop()
+			a.direct = nil
+		}
+		a.mu.Unlock()
+		if savedPeer.Addr != "" {
+			p = savedPeer
+		}
+	}
 	var platform string
 	r, e := a.request(ctx, p, "/direct/platform", url.Values{}, nil)
+	if e != nil && savedPeer.Addr != "" && savedPeer.Addr != p.Addr {
+		p = savedPeer
+		r, e = a.request(ctx, p, "/direct/platform", url.Values{}, nil)
+	}
 	if e != nil {
 		return fmt.Errorf("open updated MAX Share on both devices on the same LAN for hotspot setup: %w", e)
 	}
@@ -201,16 +237,8 @@ func (a *Engine) prepareSend(ctx context.Context, p Peer) error {
 	if e != nil {
 		return e
 	}
-	host := runtime.GOOS == "windows"
 	if host && platform == "windows" {
 		return errors.New("use LAN mode for two Windows PCs")
-	}
-	a.mu.Lock()
-	s := a.direct
-	reuse := s != nil && s.Peer == p.ID && s.Addr != "" && s.Failure == "" && s.Plan.Host == host
-	a.mu.Unlock()
-	if reuse {
-		return nil
 	}
 	_, port, _ := net.SplitHostPort(p.Addr)
 	n, _ := strconv.Atoi(port)

@@ -32,26 +32,96 @@ var assets embed.FS
 type Invitation struct{ Addr, ID, Token string }
 
 func (a *Engine) addresses() []string {
-	var ips []string
+	type cand struct {
+		ip    string
+		score int
+	}
+	var cands []cand
+	add := func(ip net.IP, baseScore int) {
+		ip4 := ip.To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsMulticast() || ip4.IsUnspecified() {
+			return
+		}
+		score := baseScore
+		s := ip4.String()
+		if ip4.IsLinkLocalUnicast() {
+			// APIPA 169.254.x.x: only use if nothing else is available.
+			score -= 1000
+		} else if ip4[0] == 192 && ip4[1] == 168 && ip4[2] == 56 {
+			// VirtualBox Host-Only default subnet.
+			score -= 400
+		} else if ip4[0] == 192 && ip4[1] == 168 && ip4[2] == 137 {
+			// Windows Mobile Hotspot / ICS subnet: usable, but lower than primary LAN.
+			score -= 50
+		} else if ip4.IsPrivate() {
+			score += 200
+		}
+		cands = append(cands, cand{ip: s, score: score})
+	}
+
 	raw, _ := os.ReadFile(filepath.Join(a.dir, "interfaces"))
 	for _, v := range strings.Fields(string(raw)) {
-		if ip := net.ParseIP(v); ip != nil && ip.To4() != nil && !ip.IsLoopback() {
-			ips = append(ips, v)
+		if ip := net.ParseIP(v); ip != nil {
+			add(ip, 300)
 		}
 	}
-	addrs, _ := net.InterfaceAddrs()
-	for _, v := range addrs {
-		ip, _, e := net.ParseCIDR(v.String())
-		if e == nil && ip.To4() != nil && !ip.IsLoopback() {
-			ips = append(ips, ip.String())
+
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			base := 100
+			if iface.Flags&net.FlagRunning != 0 {
+				base += 100
+			}
+			low := strings.ToLower(iface.Name)
+			for _, virt := range []string{"vethernet", "wsl", "hyper-v", "virtualbox", "vmware", "vbox", "docker", "bluetooth", "npcap", "loopback", "teredo", "isatap"} {
+				if strings.Contains(low, virt) {
+					base -= 500
+					break
+				}
+			}
+			for _, pref := range []string{"wi-fi", "wifi", "wlan", "ethernet", "eth", "en0", "en1"} {
+				if strings.Contains(low, pref) {
+					base += 50
+					break
+				}
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, v := range addrs {
+				ip, _, e := net.ParseCIDR(v.String())
+				if e == nil {
+					add(ip, base)
+				}
+			}
+		}
+	} else {
+		addrs, _ := net.InterfaceAddrs()
+		for _, v := range addrs {
+			ip, _, e := net.ParseCIDR(v.String())
+			if e == nil {
+				add(ip, 100)
+			}
 		}
 	}
+
+	// Sort highest score first, preserving order on ties.
+	for i := 1; i < len(cands); i++ {
+		for j := i; j > 0 && cands[j].score > cands[j-1].score; j-- {
+			cands[j], cands[j-1] = cands[j-1], cands[j]
+		}
+	}
+
 	out := []string{}
 	seen := map[string]bool{}
-	for _, s := range ips {
-		if !seen[s] {
-			out = append(out, s)
-			seen[s] = true
+	for _, c := range cands {
+		if !seen[c.ip] {
+			out = append(out, c.ip)
+			seen[c.ip] = true
 		}
 	}
 	return out
