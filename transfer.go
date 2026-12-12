@@ -455,8 +455,8 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 	type chunk struct {
 		off, n int64
 	}
-	const chunkSize = int64(16 << 20)
-	ch := make(chan chunk, 12)
+	const chunkSize = int64(32 << 20)
+	ch := make(chan chunk, 6)
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -477,7 +477,7 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 		errMu.Unlock()
 	}
 
-	workers := 6
+	workers := 3
 	for range workers {
 		wg.Add(1)
 		go func() {

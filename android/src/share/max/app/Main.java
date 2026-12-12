@@ -74,14 +74,19 @@ public class Main extends Activity {
     Uri u = Uri.parse(url);
     if (!"127.0.0.1".equals(u.getHost()) || u.getPort() < 1) return;
     origin = "http://" + u.getAuthority();
+    FrameLayout root = new FrameLayout(this);
     web = new WebView(this);
-    web.setOnApplyWindowInsetsListener(
+    root.addView(
+        web,
+        new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    root.setOnApplyWindowInsetsListener(
         (v, w) -> {
           android.graphics.Insets pad = w.getInsets(WindowInsets.Type.systemBars());
           v.setPadding(pad.left, pad.top, pad.right, pad.bottom);
           return w;
         });
-    setContentView(web);
+    setContentView(root);
     web.getSettings().setJavaScriptEnabled(true);
     web.getSettings().setDomStorageEnabled(true);
     web.getSettings().setAllowFileAccess(false);

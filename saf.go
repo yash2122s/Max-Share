@@ -41,6 +41,15 @@ func (a *Engine) storageBridge() (bridgeInfo, bool) {
 	return info, true
 }
 
+var bridgeClient = &http.Client{
+	Timeout: 10 * time.Minute,
+	Transport: &http.Transport{
+		MaxIdleConnsPerHost: 8,
+		WriteBufferSize:     1 << 20,
+		ReadBufferSize:      1 << 20,
+	},
+}
+
 func (a *Engine) bridgeRequest(method, route string, q url.Values) (*http.Response, error) {
 	info, ok := a.storageBridge()
 	if !ok {
@@ -52,8 +61,7 @@ func (a *Engine) bridgeRequest(method, route string, q url.Values) (*http.Respon
 		return nil, e
 	}
 	req.Header.Set("Authorization", "Bearer "+info.Token)
-	c := &http.Client{Timeout: 10 * time.Minute}
-	resp, e := c.Do(req)
+	resp, e := bridgeClient.Do(req)
 	if e != nil {
 		return nil, e
 	}

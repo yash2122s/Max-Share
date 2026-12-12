@@ -322,7 +322,7 @@ final class StorageBridge {
       try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
         FileChannel ch = fis.getChannel();
         ch.position(offset);
-        ByteBuffer bb = ByteBuffer.allocate(262144);
+        ByteBuffer bb = ByteBuffer.allocate(1048576);
         long rem = count;
         while (rem > 0) {
           bb.clear();
