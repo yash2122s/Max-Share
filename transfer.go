@@ -42,13 +42,33 @@ func serveChunk(w http.ResponseWriter, r *http.Request, f *os.File, size int64) 
 		return errors.New("invalid offset")
 	}
 	n, e := strconv.ParseInt(r.URL.Query().Get("n"), 10, 64)
-	if e != nil || n < 1 || n > 16<<20 {
+	if e != nil || n < 1 || n > 32<<20 {
 		return errors.New("invalid chunk size")
 	}
 	n = min(n, size-offset)
 	w.Header().Set("Content-Length", fmt.Sprint(n))
-	_, e = io.CopyN(w, io.NewSectionReader(f, offset, n), n)
+	bp := transferBufPool.Get().(*[]byte)
+	buf := *bp
+	defer transferBufPool.Put(bp)
+	_, e = io.CopyBuffer(w, io.NewSectionReader(f, offset, n), buf)
 	return e
+}
+
+func (a *Engine) recordBytes(j *Job, n int64) {
+	a.mu.Lock()
+	j.Bytes += n
+	j.sampleBytes += n
+	if dt := time.Since(j.sample); dt >= 500*time.Millisecond {
+		inst := float64(j.sampleBytes) / dt.Seconds()
+		if j.Speed > 0 {
+			j.Speed = 0.65*j.Speed + 0.35*inst
+		} else {
+			j.Speed = inst
+		}
+		j.sample = time.Now()
+		j.sampleBytes = 0
+	}
+	a.mu.Unlock()
 }
 func (a *Engine) enqueue(peer, s string) (string, error) {
 	a.mu.Lock()
@@ -357,15 +377,7 @@ func (a *Engine) fetchFile(ctx context.Context, j *Job, p Peer, root, stage *os.
 		offset += w
 		elapsed := time.Since(start).Seconds()
 		rate := float64(w) / elapsed
-		a.mu.Lock()
-		j.Bytes += w
-		j.sampleBytes += w
-		if dt := time.Since(j.sample); dt >= 150*time.Millisecond {
-			j.Speed = float64(j.sampleBytes) / dt.Seconds()
-			j.sample = time.Now()
-			j.sampleBytes = 0
-		}
-		a.mu.Unlock()
+		a.recordBytes(j, w)
 		block = max(1<<20, min(32<<20, int64(rate*.25)))
 	}
 	if e = f.Sync(); e != nil {
@@ -400,8 +412,8 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 	type chunk struct {
 		off, n int64
 	}
-	const chunkSize = int64(8 << 20)
-	ch := make(chan chunk, 8)
+	const chunkSize = int64(16 << 20)
+	ch := make(chan chunk, 12)
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -422,7 +434,7 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 		errMu.Unlock()
 	}
 
-	workers := 4
+	workers := 6
 	for range workers {
 		wg.Add(1)
 		go func() {
@@ -452,7 +464,7 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 					if rem < toRead {
 						toRead = rem
 					}
-					nr, re := io.ReadFull(r.Body, buf[:toRead])
+					nr, re := r.Body.Read(buf[:toRead])
 					if nr > 0 {
 						nw, we := f.WriteAt(buf[:nr], pos)
 						if we != nil {
@@ -467,18 +479,16 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 						}
 						pos += int64(nw)
 						rem -= int64(nw)
-						a.mu.Lock()
-						j.Bytes += int64(nw)
-						j.sampleBytes += int64(nw)
-						if dt := time.Since(j.sample); dt >= 150*time.Millisecond {
-							j.Speed = float64(j.sampleBytes) / dt.Seconds()
-							j.sample = time.Now()
-							j.sampleBytes = 0
-						}
-						a.mu.Unlock()
+						a.recordBytes(j, int64(nw))
 					}
 					if re != nil {
 						r.Body.Close()
+						if re == io.EOF && rem == 0 {
+							break
+						}
+						if re == io.EOF {
+							re = io.ErrUnexpectedEOF
+						}
 						setErr(re)
 						return
 					}

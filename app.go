@@ -428,7 +428,7 @@ func main() {
 		parent := os.Getppid()
 		go func() {
 			for {
-				time.Sleep(time.Second * 2)
+				time.Sleep(300 * time.Millisecond)
 				if os.Getppid() != parent || parent == 1 {
 					os.Exit(0)
 				}
@@ -455,7 +455,14 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	ln, e := net.Listen("tcp", fmt.Sprintf(":%d", *port))
+	var ln net.Listener
+	for i := 0; i < 15; i++ {
+		ln, e = net.Listen("tcp", fmt.Sprintf(":%d", *port))
+		if e == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if e != nil {
 		log.Fatal(e)
 	}

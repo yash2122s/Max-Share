@@ -35,17 +35,26 @@ public class Main extends Activity {
     status.setGravity(17);
     status.setText("Starting MAX Share…");
     setContentView(status);
+    if (!Hub.error.isEmpty()) Hub.error = "";
     startForegroundService(new Intent(this, Hub.class));
     if (Build.VERSION.SDK_INT >= 33
         && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED)
       requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
-    h.postDelayed(
+    Runnable poll =
         new Runnable() {
           public void run() {
             if (isFinishing() || isDestroyed()) return;
             if (!Hub.error.isEmpty()) {
-              status.setText(Hub.error);
+              status.setText(Hub.error + "\n\nTap to retry.");
+              status.setOnClickListener(
+                  v -> {
+                    status.setOnClickListener(null);
+                    status.setText("Starting MAX Share…");
+                    Hub.error = "";
+                    startForegroundService(new Intent(Main.this, Hub.class));
+                    h.postDelayed(this, 250);
+                  });
               return;
             }
             if (Hub.session.isEmpty()) {
@@ -54,8 +63,8 @@ public class Main extends Activity {
             }
             open(Hub.session);
           }
-        },
-        250);
+        };
+    h.postDelayed(poll, 250);
   }
 
   void open(String url) {

@@ -8,6 +8,7 @@ import java.io.*;
 import java.net.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 public class Hub extends Service {
   static volatile String error = "", session = "";
@@ -37,16 +38,33 @@ public class Hub extends Service {
     }
   }
 
+  String lastLogLine() {
+    try {
+      File log = new File(getFilesDir(), "engine.log");
+      if (!log.exists()) return "";
+      List<String> lines = Files.readAllLines(log.toPath());
+      for (int i = lines.size() - 1; i >= 0; i--) {
+        String s = lines.get(i).trim();
+        if (!s.isEmpty()) return s;
+      }
+    } catch (Exception ignored) {
+    }
+    return "";
+  }
+
   final Runnable monitor =
       new Runnable() {
         public void run() {
           try {
             if (engine == null) return;
             if (!engine.isAlive()) {
+              String detail = lastLogLine();
               error =
                   "Transfer service exited ("
                       + engine.exitValue()
-                      + "). Reopen MAX Share to restart.";
+                      + ")."
+                      + (detail.isEmpty() ? "" : "\n" + detail)
+                      + "\nReopen MAX Share to restart.";
               session = "";
               stopSelf();
               return;
@@ -63,7 +81,7 @@ public class Hub extends Service {
       };
 
   public int onStartCommand(Intent intent, int flags, int start) {
-    if (engine != null) return START_STICKY;
+    if (engine != null && engine.isAlive()) return START_STICKY;
     NotificationManager nm = getSystemService(NotificationManager.class);
     nm.createNotificationChannel(
         new NotificationChannel("hub", "File transfers", NotificationManager.IMPORTANCE_LOW));
@@ -120,7 +138,15 @@ public class Hub extends Service {
 
   public void onDestroy() {
     handler.removeCallbacks(monitor);
-    if (engine != null) engine.destroy();
+    if (engine != null) {
+      engine.destroy();
+      try {
+        if (!engine.waitFor(1500, TimeUnit.MILLISECONDS)) engine.destroyForcibly();
+      } catch (InterruptedException ignored) {
+        engine.destroyForcibly();
+      }
+      engine = null;
+    }
     if (multicast != null && multicast.isHeld()) multicast.release();
     if (wake != null && wake.isHeld()) wake.release();
     session = "";
