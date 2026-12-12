@@ -40,7 +40,7 @@ final class StorageBridge {
                   Socket s = server.accept();
                   new Thread(() -> handleClient(s), "MAX-saf-worker").start();
                 }
-              } catch (IOException ignored) {
+              } catch (Exception ignored) {
               }
             },
             "MAX-saf-bridge")

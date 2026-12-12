@@ -265,7 +265,6 @@ public class Main extends Activity {
                             + ")")));
         return;
       }
-    try {
       if (s.equals("boot")) {
         boolean enabled = !getSharedPreferences("service", 0).getBoolean("boot", false);
         getSharedPreferences("service", 0).edit().putBoolean("boot", enabled).apply();
@@ -313,7 +312,7 @@ public class Main extends Activity {
               public void onStarted(WifiManager.LocalOnlyHotspotReservation r) {
                 hotspot = r;
                 SoftApConfiguration cfg = r.getSoftApConfiguration();
-                dialog("Join this hotspot", cfg.getSsid() + "\nPassword: " + cfg.getPassphrase());
+                dialog("Join this hotspot", readHotspotSsid(cfg) + "\nPassword: " + cfg.getPassphrase());
               }
 
               public void onStopped() {
@@ -471,14 +470,9 @@ public class Main extends Activity {
           public void onStarted(WifiManager.LocalOnlyHotspotReservation r) {
             hotspot = r;
             SoftApConfiguration cfg = r.getSoftApConfiguration();
-            String band = "2.4 GHz";
-            try {
-              int b = cfg.getBand();
-              if ((b & SoftApConfiguration.BAND_5GHZ) != 0) band = "5 GHz";
-              else if ((b & SoftApConfiguration.BAND_6GHZ) != 0) band = "6 GHz";
-            } catch (Exception ignored) {
-            }
-            emitReceiveReady(band + " Hotspot", band, cfg.getSsid(), cfg.getPassphrase(), "");
+            String band = readHotspotBand(cfg);
+            String ssid = readHotspotSsid(cfg);
+            emitReceiveReady(band + " Hotspot", band, ssid, cfg.getPassphrase(), "");
           }
 
           public void onStopped() {
@@ -491,6 +485,27 @@ public class Main extends Activity {
           }
         },
         h);
+  }
+
+  static String readHotspotBand(SoftApConfiguration cfg) {
+    try {
+      Object val = cfg.getClass().getMethod("getBand").invoke(cfg);
+      if (val instanceof Integer) {
+        int b = ((Integer) val).intValue();
+        // SoftApConfiguration constants: BAND_2GHZ=1, BAND_5GHZ=2, BAND_6GHZ=4
+        if ((b & 4) != 0 && (b & 1) == 0) return "6 GHz";
+        if ((b & 2) != 0 && (b & 1) == 0) return "5 GHz";
+        if ((b & 1) != 0) return "2.4 GHz";
+      }
+    } catch (Exception ignored) {
+    }
+    return "2.4 GHz";
+  }
+
+  @SuppressWarnings("deprecation")
+  static String readHotspotSsid(SoftApConfiguration cfg) {
+    String s = cfg.getSsid();
+    return s == null ? "" : s;
   }
 
   void emitReceiveReady(String mode, String band, String ssid, String pass, String err) {
