@@ -80,8 +80,8 @@ def main():
             import shlex
             if adb("shell", "sha256sum " + shlex.quote(received)).split()[0] != expected:
                 raise ValueError("Android destination digest differs")
-            share = mobile("state")["share"] + "/" + name
-            adb("shell", "cp " + shlex.quote(received) + " " + shlex.quote(share))
+            settings = mobile("state")
+            mobile("settings", Name=settings["name"], Share=str(Path(received).parent), Inbox=settings["share"])
             received = transfer(host, phone_id, name, "Android emulator to Linux desktop", size)
             if hashlib.sha256(Path(received).read_bytes()).hexdigest() != expected:
                 raise ValueError("desktop destination digest differs")
