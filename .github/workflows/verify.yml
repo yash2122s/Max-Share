@@ -47,9 +47,17 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Rebuild universal APK and verify release signature
+        env:
+          MAX_KEYSTORE_B64: ${{ secrets.MAX_KEYSTORE }}
+          MAX_KEYPASS: ${{ secrets.MAX_KEYPASS }}
         run: |
           source scripts/toolchain.sh
+          if [[ -n "${MAX_KEYSTORE_B64:-}" ]]; then
+            echo "$MAX_KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > /tmp/release.p12
+            export MAX_KEYSTORE=/tmp/release.p12
+          fi
           bash scripts/android.sh
+          rm -f /tmp/release.p12
       - uses: actions/upload-artifact@v4
         with:
           name: android
