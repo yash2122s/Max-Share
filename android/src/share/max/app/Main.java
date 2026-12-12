@@ -16,6 +16,7 @@ import java.util.*;
 import org.json.JSONObject;
 
 public class Main extends Activity {
+  DirectLink direct;
   WebView web;
   Handler h = new Handler(Looper.getMainLooper());
   String origin = "", pending = "";
@@ -29,6 +30,7 @@ public class Main extends Activity {
 
   public void onCreate(Bundle b) {
     super.onCreate(b);
+    direct=new DirectLink(this);
     TextView status = new TextView(this);
     status.setGravity(17);
     status.setText("Starting MAX Share…");
@@ -232,6 +234,7 @@ public class Main extends Activity {
 
   public void onRequestPermissionsResult(int code, String[] ps, int[] rs) {
     super.onRequestPermissionsResult(code, ps, rs);
+    if(code==73){direct.authorized(rs.length>0&&rs[0]==0);return;}
     if (code == 2 && rs.length > 0) {
       if (rs[0] == 0) perform(pending);
       else note("Permission is required for this action");
@@ -308,6 +311,7 @@ public class Main extends Activity {
   }
 
   protected void onDestroy() {
+    direct.close();
     h.removeCallbacksAndMessages(null);
     if (hotspot != null) hotspot.close();
     if (web != null) web.destroy();

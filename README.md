@@ -51,3 +51,4 @@ GitHub Actions builds on Linux and Windows, exercises the portable executable an
 ## Dependencies
 
 The Go QR encoder is github.com/skip2/go-qrcode (MIT). The Android scanner uses ZXing core (Apache-2.0). See THIRD-PARTY.md for upstream notices.
+Select a trusted device on the existing LAN and press Send. Keep MAX Share open on both devices and accept Nearby Devices and Wi-Fi prompts. For Android pairs the receiving phone requests a 5 GHz Wi-Fi Direct group. Windows hosts the group in either direction using its Wi-Fi Direct adapter; Windows chooses the band. No internet is required. Existing LAN is available in the connection selector. Joining a new group may interrupt other Wi-Fi use. Physical device and driver support determines success and throughput.

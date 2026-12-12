@@ -304,6 +304,15 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 	case "receive":
 		return a.enqueue(p.ID, in.Path)
 	case "send":
+		if in.Action == "hotspot" {
+			if e := a.prepareSend(ctx, p); e != nil {
+				return nil, e
+			}
+			p, ok = a.peer(in.Peer)
+			if !ok {
+				return nil, errors.New("trust revoked")
+			}
+		}
 		r, e := a.request(ctx, p, "/offer", nil, map[string]string{"Path": in.Path})
 		if e != nil {
 			return nil, e

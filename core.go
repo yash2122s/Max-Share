@@ -35,6 +35,7 @@ type Config struct {
 	Jobs               map[string]*Job
 }
 type Engine struct {
+	direct                   *directSession
 	probing                  map[string]bool
 	mu                       sync.Mutex
 	cfg                      Config
@@ -243,6 +244,9 @@ func (a *Engine) peer(id string) (Peer, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	p, ok := a.cfg.Peers[id]
+	if s := a.direct; ok && s != nil && s.Peer == id && s.Addr != "" {
+		p.Addr = s.Addr
+	}
 	return p, ok
 }
 
@@ -283,6 +287,10 @@ func (a *Engine) remote(w http.ResponseWriter, r *http.Request) {
 	p, ok := a.peer(id)
 	if !ok {
 		http.Error(w, "unpaired device", 403)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/direct/") {
+		a.directRemote(w, r, p)
 		return
 	}
 	if r.URL.Path == "/ping" {

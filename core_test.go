@@ -320,3 +320,34 @@ func TestReconnectAndPause(t *testing.T) {
 		t.Fatal(j.Bytes)
 	}
 }
+
+func TestHotspotRouteProof(t *testing.T) {
+	host, address := node(t)
+	client, _ := node(t)
+	pairNodes(t, host, client, address)
+	nonce := token(16)
+	plan := directPlan{Nonce: nonce, Password: token(16), SSID: "DIRECT-MS-" + nonce[:8], Host: true, Port: 43976}
+	if !plan.valid() {
+		t.Fatal("invalid generated plan")
+	}
+	host.mu.Lock()
+	host.direct = &directSession{Peer: client.id, Plan: plan}
+	host.mu.Unlock()
+	send := func(proof string) error {
+		r, e := client.request(t.Context(), address, "/direct/ready", nil, map[string]any{"Nonce": proof, "Port": 43976})
+		if e == nil {
+			r.Body.Close()
+		}
+		return e
+	}
+	if send(token(16)) == nil {
+		t.Fatal("accepted wrong session")
+	}
+	if e := send(nonce); e != nil {
+		t.Fatal(e)
+	}
+	p, ok := host.peer(client.id)
+	if !ok || p.Addr != "127.0.0.1:43976" {
+		t.Fatal("receiver did not select authenticated hotspot path")
+	}
+}
