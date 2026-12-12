@@ -111,13 +111,14 @@ public class Main extends Activity {
         return;
       }
       if (s.equals("access")) {
-        startActivity(
-            new Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:" + getPackageName())));
+        storageSettings(40);
         return;
       }
       if (s.equals("folder-share") || s.equals("folder-inbox")) {
+        if (!Environment.isExternalStorageManager()) {
+          storageSettings(s.equals("folder-share") ? 41 : 42);
+          return;
+        }
         startActivityForResult(
             new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), s.equals("folder-share") ? 20 : 21);
         return;
@@ -257,8 +258,27 @@ public class Main extends Activity {
         .show();
   }
 
+  void storageSettings(int request) {
+    try {
+      startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+          Uri.parse("package:" + getPackageName())), request);
+    } catch (ActivityNotFoundException unavailable) {
+      startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), request);
+    }
+  }
+
   protected void onActivityResult(int req, int res, Intent data) {
     super.onActivityResult(req, res, data);
+    if (req >= 40 && req <= 42) {
+      if (!Environment.isExternalStorageManager()) {
+        note("Allow all files access to list files in shared storage.");
+      } else if (req != 40) {
+        perform(req == 41 ? "folder-share" : "folder-inbox");
+      } else {
+        note("Storage access enabled");
+      }
+      return;
+    }
     if (res != RESULT_OK || data == null || web == null) return;
     if (req == 9) {
       web.evaluateJavascript(

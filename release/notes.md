@@ -1,1 +1,1 @@
-Android startup now uses private internal storage, including when the device denies access to Android/data. Existing saved folder selections are preserved.
+Android now requests all-files access before choosing a shared or receive folder and continues to the folder picker after permission is granted.
