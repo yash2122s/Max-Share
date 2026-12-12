@@ -3,7 +3,7 @@
 set -euo pipefail
 tools_dir="${MAX_TOOLS_DIR:-$PWD/build/tools}"
 mkdir -p "$tools_dir"
-fetch(){ local name="$1" url="$2"; if ! test -f "$tools_dir/$name"; then curl --retry 3 -fLsS "$url" -o "$tools_dir/$name.tmp"; mv "$tools_dir/$name.tmp" "$tools_dir/$name"; fi; }
+fetch(){ local name="$1" url="$2"; if ! test -f "$tools_dir/$name"; then if ! curl --retry 3 -fLsS "$url" -o "$tools_dir/$name.tmp"; then curl --retry 3 -fLsS "${url/https:\/\/repo.maven.apache.org\/maven2/https:\/\/maven-central.storage-download.googleapis.com\/maven2}" -o "$tools_dir/$name.tmp"; fi; mv "$tools_dir/$name.tmp" "$tools_dir/$name"; fi; }
 fetch build.zip https://dl.google.com/android/repository/build-tools_r35_linux.zip
 fetch platform.zip https://dl.google.com/android/repository/platform-35_r02.zip
 fetch ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
