@@ -18,24 +18,14 @@ func TestResumeGap(t *testing.T) {
 	}
 }
 
-func TestTurboAdapts(t *testing.T) {
+func TestDiagnosticsPreserveWorkers(t *testing.T) {
 	start := time.Now()
 	sample := turboSample{start: start}
-	for i, step := range []struct {
-		bytes       int
-		write       time.Duration
-		limit, want int
-		buffer      bool
-	}{
-		{160000000, time.Millisecond, 8, 8, false},
-		{60000000, time.Millisecond, 8, 7, false},
-		{60000000, 80 * time.Millisecond, 7, 6, true},
-		{80000000, time.Millisecond, 6, 7, false},
-		{10000000, 80 * time.Millisecond, 3, 3, true},
-	} {
-		st, ok := sample.observe(start.Add(time.Duration(i+1)*2*time.Second), step.bytes, step.write, step.limit, 8)
-		if !ok || st.Streams != step.want || st.Buffered != step.buffer {
-			t.Fatalf("sample %d: %+v", i, st)
+	stats := TurboStats{Streams: 6}
+	for i := 1; i <= 5; i++ {
+		sample.observe(&stats, start.Add(time.Duration(i)*2*time.Second), time.Second, 80*time.Millisecond)
+		if stats.Streams != 6 || stats.WriteMS != 80 || stats.ReadMS != 1000 {
+			t.Fatal(stats)
 		}
 	}
 }

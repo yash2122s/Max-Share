@@ -265,7 +265,7 @@ func (w delayedWriter) WriteAt(data []byte, off int64) (int, error) {
 	return w.WriterAt.WriteAt(data, off)
 }
 
-func TestBufferedTransfer(t *testing.T) {
+func TestFixedWorkerTransfer(t *testing.T) {
 	a, p := node(t)
 	b, _ := node(t)
 	pairNodes(t, a, b, p)
@@ -281,6 +281,9 @@ func TestBufferedTransfer(t *testing.T) {
 	j := &Job{}
 	if err = b.fetchParallel(t.Context(), j, p, delayedWriter{f}, "source", 0, int64(len(data))); err != nil {
 		t.Fatal(err)
+	}
+	if j.Turbo.Streams != 6 {
+		t.Fatal("expected six workers", j.Turbo)
 	}
 	got, err := os.ReadFile(f.Name())
 	if err != nil || !bytes.Equal(got, data) || j.Bytes != int64(len(data)) {

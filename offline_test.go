@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"fmt"
+
 	"io"
 	"os"
 	"path/filepath"
@@ -85,17 +85,13 @@ func BenchmarkWorkers(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer out.Close()
-	for _, n := range []int{6, 8, 10} {
-		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			b.SetBytes(size)
-			for b.Loop() {
-				if err := dst.fetchRanges(context.Background(), &Job{}, p, out, "sample", 0, size, n); err != nil {
-					b.Fatal(err)
-				}
-				if err := out.Sync(); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
+	b.SetBytes(size)
+	for b.Loop() {
+		if err := dst.fetchParallel(context.Background(), &Job{}, p, out, "sample", 0, size); err != nil {
+			b.Fatal(err)
+		}
+		if err := out.Sync(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

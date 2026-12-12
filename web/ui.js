@@ -885,8 +885,7 @@ function renderJobs(jobs) {
     const stats = j.Turbo;
     if (stats && (stats.Streams || stats.Retries)) {
       const line = document.createElement('small');
-      line.textContent = 'Turbo · ' + stats.Streams + ' stream limit · ' +
-        (stats.Buffered ? 'Buffered' : 'Inline writes') + ' · Retries ' + stats.Retries +
+      line.textContent = 'Fixed workers · ' + stats.Streams + ' · Retries ' + stats.Retries +
         ' · Peak read wait ' + stats.ReadMS + ' ms · Peak write ' + stats.WriteMS + ' ms · ' +
         (stats.Hint || 'Sampling…');
       line.style.display = 'block';

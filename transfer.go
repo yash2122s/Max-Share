@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
+
 	"time"
 )
 
@@ -485,30 +485,11 @@ var transferBufPool = sync.Pool{
 }
 
 func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterAt, remotePath string, offset, size int64) error {
-	workers := 6
-	// Spend the extra sockets only on a single large direct transfer.
-	if j.Mode == "Direct Hotspot" && size-offset >= 256<<20 && len(a.workers) == 1 && len(j.Items) <= 1 {
-		workers = 8
-	}
-	return a.fetchRanges(ctx, j, p, f, remotePath, offset, size, workers)
-}
-
-func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt, remotePath string, offset, size int64, workers int) error {
 	type chunk struct {
 		off, n int64
 	}
 	const chunkSize = int64(16 << 20)
-	prefix := writePrefix{next: offset, done: make(map[int64]int64)}
-	var progress sync.Mutex
-	var limit atomic.Int32
-	limit.Store(int32(workers))
-	var tune turboSample
-	tune.start = time.Now()
-	a.mu.Lock()
-	j.Turbo.Streams = workers
-	a.mu.Unlock()
 	ch := make(chan chunk, 12)
-	dispatchDone := make(chan struct{})
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -529,76 +510,21 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 		errMu.Unlock()
 	}
 
-	// Keep sockets draining while storage absorbs bursts. Bound queued data to
-	// four blocks plus one write per stream, even for multi-gigabyte files.
-	type block struct {
-		buf *[]byte
-		n   int
-		off int64
-	}
-	writes := make(chan block, 4)
-	var buffered atomic.Bool
-	write := func(b block) {
-		start := time.Now()
-		n, err := f.WriteAt((*b.buf)[:b.n], b.off)
-		if err != nil {
-			setErr(err)
-		} else if n != b.n {
-			setErr(io.ErrShortWrite)
-		} else {
-			// At 80 MB/s a 1 MiB block arrives about every 13 ms.
-			// Keep the inline path on fast storage until a write stalls.
-			elapsed := time.Since(start)
-			progress.Lock()
-			prefix.add(b.off, int64(n))
-			if elapsed >= 12*time.Millisecond {
-				buffered.Store(true)
-			}
-			if stats, ready := tune.observe(time.Now(), n, elapsed, int(limit.Load()), workers); ready {
-				limit.Store(int32(stats.Streams))
-				buffered.Store(stats.Buffered)
-				a.mu.Lock()
-				stats.Retries = j.Turbo.Retries
-				j.Turbo = stats
-				a.mu.Unlock()
-			}
-			progress.Unlock()
-			a.recordBytes(j, int64(n))
-		}
-	}
-	var writers sync.WaitGroup
+	const workers = 6
+	prefix := writePrefix{next: offset, done: make(map[int64]int64)}
+	sample := turboSample{start: time.Now()}
+	a.mu.Lock()
+	j.Turbo = TurboStats{Streams: workers, Retries: j.Turbo.Retries}
+	a.mu.Unlock()
 	for range workers {
-		writers.Add(1)
-		go func() {
-			defer writers.Done()
-			for b := range writes {
-				if pctx.Err() == nil {
-					write(b)
-				}
-				transferBufPool.Put(b.buf)
-			}
-		}()
-	}
-	for index := range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			bp := transferBufPool.Get().(*[]byte)
-			defer func() { transferBufPool.Put(bp) }()
-			for {
-				for index >= int(limit.Load()) {
-					select {
-					case <-pctx.Done():
-						return
-					case <-dispatchDone:
-						return
-					case <-time.After(150 * time.Millisecond):
-					}
-				}
-				c, ok := <-ch
-				if !ok {
-					return
-				}
+			buf := *bp
+			defer transferBufPool.Put(bp)
+
+			for c := range ch {
 				if pctx.Err() != nil {
 					return
 				}
@@ -614,42 +540,42 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 				}
 				pos := c.off
 				rem := c.n
-				last := time.Now()
 				for rem > 0 {
-					if pctx.Err() != nil {
-						r.Body.Close()
-						return
-					}
-					buf := *bp
 					toRead := int64(len(buf))
 					if rem < toRead {
 						toRead = rem
 					}
+					start := time.Now()
 					nr, re := io.ReadFull(r.Body, buf[:toRead])
-					wait := time.Since(last)
-					progress.Lock()
-					tune.read = max(tune.read, wait)
-					progress.Unlock()
+					if nr > 0 {
+						readDone := time.Now()
+						nw, we := f.WriteAt(buf[:nr], pos)
+						if we != nil {
+							r.Body.Close()
+							setErr(we)
+							return
+						}
+						if nw != nr {
+							r.Body.Close()
+							setErr(io.ErrShortWrite)
+							return
+						}
+						now := time.Now()
+						a.mu.Lock()
+						prefix.add(pos, int64(nw))
+						sample.observe(&j.Turbo, now, readDone.Sub(start), now.Sub(readDone))
+						j.Bytes += int64(nw)
+						j.meter.add(time.Now(), int64(nw))
+						a.mu.Unlock()
+						pos += int64(nw)
+						rem -= int64(nw)
+
+					}
 					if re != nil {
 						r.Body.Close()
 						setErr(re)
 						return
 					}
-					b := block{bp, nr, pos}
-					if !buffered.Load() {
-						write(b)
-					} else {
-						select {
-						case writes <- b:
-							bp = transferBufPool.Get().(*[]byte)
-						case <-pctx.Done():
-							r.Body.Close()
-							return
-						}
-					}
-					pos += int64(nr)
-					rem -= int64(nr)
-					last = time.Now()
 				}
 				r.Body.Close()
 			}
@@ -668,10 +594,7 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 		}
 	}
 	close(ch)
-	close(dispatchDone)
 	wg.Wait()
-	close(writes)
-	writers.Wait()
 	if firstErr != nil || ctx.Err() != nil {
 		if file, ok := f.(*os.File); ok {
 			if e := file.Truncate(prefix.next); e != nil {

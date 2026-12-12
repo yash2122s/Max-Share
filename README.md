@@ -23,9 +23,9 @@ Verify downloads against `SHA256SUMS.txt` included in each release.
 
 ## Quick Start
 
-Android to Android without QR (v0.5.0): turn on Bluetooth and Wi-Fi on both phones. No router is required. Tap **Receive → Allow nearby pairing** and approve discoverability. On the sender tap **Send → Find nearby phones**, select the receiver and approve Android pairing and Wi-Fi prompts. Only trust a phone you recognize. Bluetooth lists paired and visible devices, including devices without MAX Share. The secure Bluetooth connection carries the one-use invitation. Files use Wi-Fi. For Windows or Bluetooth restrictions use QR below.
+Android to Android without QR (v5.0.1): turn on Bluetooth and Wi-Fi on both phones. No router is required. Tap **Receive → Allow nearby pairing** and approve discoverability. On the sender tap **Send → Find nearby phones**, select the receiver and approve Android pairing and Wi-Fi prompts. Only trust a phone you recognize. Bluetooth lists paired and visible devices, including devices without MAX Share. The secure Bluetooth connection carries the one-use invitation. Files use Wi-Fi. For Windows or Bluetooth restrictions use QR below.
 
-During large transfers, **Transfers → Details & Diagnostics** shows recent read waits, storage write latency, buffering, stream limit and retry count. These are observations, not proof of radio interference. Transfers retry temporary network errors and retain the contiguous part of interrupted parallel downloads. Keep the host active. Android may require approval to rejoin. Restart pairing if the hotspot itself closes.
+During large transfers, **Transfers → Details & Diagnostics** shows recent read waits, storage write latency, fixed six-worker limit and retry count. These are observations, not proof of radio interference. Transfers retry temporary network errors and retain the contiguous part of interrupted parallel downloads. Keep the host active. Android may require approval to rejoin. Restart pairing if the hotspot itself closes.
 
 1. Open **MAX Share** on both devices and complete the short first-run permission setup.
 2. For phone to phone, tap **Receive** on the destination, then **Send → Scan receiver QR** on the source. No shared Wi-Fi or prior pairing is required. Keep both apps open and approve the Wi-Fi prompt.
