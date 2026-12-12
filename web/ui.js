@@ -390,6 +390,7 @@ function renderReceiverList() {
 }
 
 async function connectToReceiver(p) {
+  if (native) native.action('stop-scan');
   sendPeer = p;
   showSendStep(3);
   $('sendStepTitle').textContent = 'Send · Connecting';
@@ -838,7 +839,7 @@ function renderJobs(jobs) {
     const meta = document.createElement('div');
     meta.className = 'meta';
     meta.innerHTML = `<strong>${j.Outgoing ? '↑ ' : '↓ '}${esc(j.Path)} (${pct}%)</strong>`
-      + `<small>${esc(j.State)} · ${fmtSize(j.Bytes)} / ${fmtSize(j.Total)} · ${speedMB.toFixed(1)} MB/s (${speedMbps.toFixed(1)} Mbps)${eta}${mode}${ver}</small>`
+      + `<small>${esc(j.State)} · ${fmtSize(j.Bytes)} / ${fmtSize(j.Total)} · ${speedMB.toFixed(1)} MB/s (${speedMbps.toFixed(1)} Mbps)${j.State === 'Transferring' ? ' · ~2s avg' : ''}${eta}${mode}${ver}</small>`
       + (j.Detail ? `<small>${esc(j.Detail)}</small>` : '');
 
     const controls = [];

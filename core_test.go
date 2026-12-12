@@ -238,6 +238,61 @@ func TestResumeAndCorruption(t *testing.T) {
 		}
 	}
 }
+func TestRateWindow(t *testing.T) {
+	start := time.Now()
+	m := rateMeter{start: start}
+	for i := 0; i < 8; i++ {
+		m.add(start.Add(time.Duration(i)*250*time.Millisecond), 20e6)
+	}
+	if v := m.rate(start.Add(2 * time.Second)); v != 80e6 {
+		t.Fatal(v)
+	}
+	if v := m.rate(start.Add(4 * time.Second)); v != 0 {
+		t.Fatal("stale speed", v)
+	}
+	m.add(start.Add(4*time.Second), 1e6)
+	if v := m.rate(start.Add(4100 * time.Millisecond)); v >= 1e6 || v <= 0 {
+		t.Fatal("drop hidden", v)
+	}
+}
+
+type delayedWriter struct{ io.WriterAt }
+
+func (w delayedWriter) WriteAt(data []byte, off int64) (int, error) {
+	if off == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	return w.WriterAt.WriteAt(data, off)
+}
+
+func TestBufferedTransfer(t *testing.T) {
+	a, p := node(t)
+	b, _ := node(t)
+	pairNodes(t, a, b, p)
+	data := bytes.Repeat([]byte("offset-check-"), 1400000)
+	if err := os.WriteFile(filepath.Join(a.cfg.Share, "source"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.CreateTemp(t.TempDir(), "sink")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	j := &Job{}
+	if err = b.fetchParallel(t.Context(), j, p, delayedWriter{f}, "source", 0, int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(f.Name())
+	if err != nil || !bytes.Equal(got, data) || j.Bytes != int64(len(data)) {
+		t.Fatal("buffered output mismatch", err, j.Bytes)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = b.fetchParallel(ctx, j, p, f, "source", 0, int64(len(data))); err != context.Canceled {
+		t.Fatal(err)
+	}
+}
+
 func TestTransferMeasurement(t *testing.T) {
 	a, p := node(t)
 	b, _ := node(t)

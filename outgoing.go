@@ -20,7 +20,7 @@ func (a *Engine) remoteJob(w http.ResponseWriter, r *http.Request, p Peer) {
 		http.Error(w, "unknown transfer", 404)
 		return
 	}
-	snapshot := *j
+	snapshot := j.snapshot()
 	a.mu.Unlock()
 	if r.Method == "POST" {
 		var in Input

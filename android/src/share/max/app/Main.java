@@ -243,6 +243,10 @@ public class Main extends Activity {
         startReceiverGroup();
         return;
       }
+      if (s.equals("stop-scan")) {
+        if (p2p != null && channel != null) p2p.stopPeerDiscovery(channel, null);
+        return;
+      }
       if (s.equals("scan-direct")) {
         String perm =
             Build.VERSION.SDK_INT >= 33
@@ -543,6 +547,7 @@ public class Main extends Activity {
                     p2p.requestPeers(
                         channel,
                         ls -> {
+                          if (channel != null) p2p.stopPeerDiscovery(channel, null);
                           JSONArray arr = new JSONArray();
                           for (WifiP2pDevice d : ls.getDeviceList()) {
                             try {

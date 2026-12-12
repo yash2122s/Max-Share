@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,8 +37,7 @@ type Job struct {
 	Created                             time.Time
 	cancel                              context.CancelFunc
 	running                             bool
-	sample                              time.Time
-	sampleBytes                         int64
+	meter                               rateMeter
 }
 
 func serveChunk(w http.ResponseWriter, r *http.Request, f *os.File, size int64) error {
@@ -58,20 +58,49 @@ func serveChunk(w http.ResponseWriter, r *http.Request, f *os.File, size int64) 
 	return e
 }
 
+// Eight 250 ms buckets of completed writes. Resumed bytes never enter the meter.
+type rateMeter struct {
+	start   time.Time
+	last    int64
+	buckets [8]int64
+}
+
+func (m *rateMeter) add(now time.Time, n int64) {
+	if m.start.IsZero() {
+		m.start = now
+	}
+	tick := int64(now.Sub(m.start) / (250 * time.Millisecond))
+	for i := max(m.last+1, tick-7); i <= tick; i++ {
+		m.buckets[i%8] = 0
+	}
+	m.last = tick
+	m.buckets[tick%8] += n
+}
+
+func (m rateMeter) rate(now time.Time) float64 {
+	if m.start.IsZero() || now.Sub(m.start) < 250*time.Millisecond {
+		return 0
+	}
+	m.add(now, 0)
+	var total int64
+	for _, n := range m.buckets {
+		total += n
+	}
+	elapsed := now.Sub(m.start) - time.Duration(max(0, m.last-7))*250*time.Millisecond
+	return float64(total) / elapsed.Seconds()
+}
+
+func (j Job) snapshot() Job {
+	if !j.Outgoing && j.State == "Transferring" {
+		j.Speed = j.meter.rate(time.Now())
+	}
+	return j
+}
+
 func (a *Engine) recordBytes(j *Job, n int64) {
 	a.mu.Lock()
 	j.Bytes += n
-	j.sampleBytes += n
-	if dt := time.Since(j.sample); dt >= 250*time.Millisecond {
-		inst := float64(j.sampleBytes) / dt.Seconds()
-		if j.Speed > 0 {
-			j.Speed = 0.4*j.Speed + 0.6*inst
-		} else {
-			j.Speed = inst
-		}
-		j.sample = time.Now()
-		j.sampleBytes = 0
-	}
+	j.meter.add(time.Now(), n)
 	a.mu.Unlock()
 }
 func (a *Engine) enqueue(peer, s string) (string, error) {
@@ -178,8 +207,7 @@ func (a *Engine) run(j *Job) {
 			err = ctx.Err()
 			return
 		}
-		j.sample = time.Now()
-		j.sampleBytes = 0
+		j.meter = rateMeter{}
 		j.State = "Transferring"
 		j.Detail = ""
 		j.Bytes = 0
@@ -390,13 +418,17 @@ func (a *Engine) fetchFile(ctx context.Context, j *Job, p Peer, root, stage *os.
 	j.Bytes += offset
 	a.mu.Unlock()
 	block := int64(8 << 20)
-	buf := make([]byte, 1<<20)
+	var buf []byte
 	if t.m.Size-offset >= 16<<20 {
 		if e := a.fetchParallel(ctx, j, p, f, t.s, offset, t.m.Size); e != nil {
 			_ = f.Truncate(offset)
 			return e
 		}
 		offset = t.m.Size
+	} else if offset < t.m.Size {
+		bp := transferBufPool.Get().(*[]byte)
+		defer transferBufPool.Put(bp)
+		buf = *bp
 	}
 	for offset < t.m.Size {
 		n := min(block, t.m.Size-offset)
@@ -451,7 +483,7 @@ var transferBufPool = sync.Pool{
 	},
 }
 
-func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, remotePath string, offset, size int64) error {
+func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterAt, remotePath string, offset, size int64) error {
 	type chunk struct {
 		off, n int64
 	}
@@ -477,15 +509,51 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 		errMu.Unlock()
 	}
 
-	workers := 6
+	// Keep sockets draining while storage absorbs bursts. Bound queued data to
+	// four blocks plus one write per stream, even for multi-gigabyte files.
+	type block struct {
+		buf *[]byte
+		n   int
+		off int64
+	}
+	writes := make(chan block, 4)
+	var buffered atomic.Bool
+	write := func(b block) {
+		start := time.Now()
+		n, err := f.WriteAt((*b.buf)[:b.n], b.off)
+		if err != nil {
+			setErr(err)
+		} else if n != b.n {
+			setErr(io.ErrShortWrite)
+		} else {
+			// At 80 MB/s a 1 MiB block arrives about every 13 ms.
+			// Keep the inline path on fast storage until a write stalls.
+			if time.Since(start) >= 12*time.Millisecond {
+				buffered.Store(true)
+			}
+			a.recordBytes(j, int64(n))
+		}
+	}
+	var writers sync.WaitGroup
+	const workers = 6
+	for range workers {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for b := range writes {
+				if pctx.Err() == nil {
+					write(b)
+				}
+				transferBufPool.Put(b.buf)
+			}
+		}()
+	}
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			bp := transferBufPool.Get().(*[]byte)
-			buf := *bp
-			defer transferBufPool.Put(bp)
-
+			defer func() { transferBufPool.Put(bp) }()
 			for c := range ch {
 				if pctx.Err() != nil {
 					return
@@ -503,32 +571,35 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 				pos := c.off
 				rem := c.n
 				for rem > 0 {
+					if pctx.Err() != nil {
+						r.Body.Close()
+						return
+					}
+					buf := *bp
 					toRead := int64(len(buf))
 					if rem < toRead {
 						toRead = rem
 					}
 					nr, re := io.ReadFull(r.Body, buf[:toRead])
-					if nr > 0 {
-						nw, we := f.WriteAt(buf[:nr], pos)
-						if we != nil {
-							r.Body.Close()
-							setErr(we)
-							return
-						}
-						if nw != nr {
-							r.Body.Close()
-							setErr(io.ErrShortWrite)
-							return
-						}
-						pos += int64(nw)
-						rem -= int64(nw)
-						a.recordBytes(j, int64(nw))
-					}
 					if re != nil {
 						r.Body.Close()
 						setErr(re)
 						return
 					}
+					b := block{bp, nr, pos}
+					if !buffered.Load() {
+						write(b)
+					} else {
+						select {
+						case writes <- b:
+							bp = transferBufPool.Get().(*[]byte)
+						case <-pctx.Done():
+							r.Body.Close()
+							return
+						}
+					}
+					pos += int64(nr)
+					rem -= int64(nr)
 				}
 				r.Body.Close()
 			}
@@ -548,5 +619,10 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f *os.File, 
 	}
 	close(ch)
 	wg.Wait()
-	return firstErr
+	close(writes)
+	writers.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
 }

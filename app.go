@@ -250,7 +250,7 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		defer a.mu.Unlock()
 		jobs := []Job{}
 		for _, j := range a.cfg.Jobs {
-			jobs = append(jobs, *j)
+			jobs = append(jobs, j.snapshot())
 		}
 		for _, j := range a.cfg.Outgoing {
 			jobs = append(jobs, *j)
