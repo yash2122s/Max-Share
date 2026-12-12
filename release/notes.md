@@ -1,1 +1,1 @@
-MAX Share v0.3.1 tunes parallel transfers to 3 streams × 32 MiB chunks to eliminate Wi-Fi ACK contention and disk seek thrashing, adds a pooled loopback HTTP client and 1 MiB SAF streaming buffer, and fixes the Android status-bar top inset overlap.
+MAX Share v0.3.2 restores full 85+ MB/s transfer speed by switching parallel reads back to 1 MiB aligned io.ReadFull writes with the 4-worker × 8 MiB pipeline (eliminating 16 KiB TLS-record syscall and mutex contention), while keeping pooled 1 MiB sender buffers, pooled SAF streaming, and the Android status-bar inset fix.
