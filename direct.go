@@ -200,7 +200,8 @@ func (a *Engine) prepareSend(ctx context.Context, p Peer) error {
 	host := runtime.GOOS == "windows"
 	a.mu.Lock()
 	s := a.direct
-	reuse := s != nil && s.Peer == p.ID && s.Addr != "" && s.Failure == "" && s.Plan.Host == host
+	// An authenticated link works in either direction, even when the sender owns the group.
+	reuse := s != nil && s.Peer == p.ID && s.Addr != "" && s.Addr == p.Addr && s.Failure == ""
 	savedPeer := a.cfg.Peers[p.ID]
 	a.mu.Unlock()
 	if reuse {

@@ -351,6 +351,25 @@ func TestHotspotRouteProof(t *testing.T) {
 	if !ok || p.Addr != "127.0.0.1:43976" {
 		t.Fatal("receiver did not select authenticated hotspot path")
 	}
+	host.mu.Lock()
+	host.direct.Failure = "disconnected"
+	saved := host.cfg.Peers[client.id]
+	host.mu.Unlock()
+	if got, _ := host.peer(client.id); got.Addr != saved.Addr {
+		t.Fatal("disconnected hotspot still overrides the saved address")
+	}
+}
+
+func TestReverseHotspotReuse(t *testing.T) {
+	host, _ := node(t)
+	client, addr := node(t)
+	pairNodes(t, client, host, addr)
+	host.mu.Lock()
+	host.direct = &directSession{Peer: client.id, Addr: addr.Addr, Plan: directPlan{Host: true}}
+	host.mu.Unlock()
+	if err := host.prepareSend(t.Context(), addr); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAddressesPrioritization(t *testing.T) {
@@ -405,7 +424,7 @@ func TestHealthVerifyAndIncomingConfirm(t *testing.T) {
 		FileCount:  2,
 		TotalBytes: (128 + 64) << 10,
 		Action:     "lan",
-		Mode:       "LAN",
+		Mode:       "5 GHz Wi-Fi Direct",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -432,6 +451,9 @@ func TestHealthVerifyAndIncomingConfirm(t *testing.T) {
 
 	// 4. Wait for completion and SHA-256 verification
 	j := waitJob(t, receiver, jobID)
+	if j.Mode != "LAN" {
+		t.Fatalf("unverified hotspot label leaked into transfer: %s", j.Mode)
+	}
 	if !j.Verified {
 		t.Fatal("expected SHA-256 Verified=true on completed job")
 	}

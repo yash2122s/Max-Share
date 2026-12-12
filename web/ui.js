@@ -33,8 +33,9 @@ function toast(msg) {
   toastTimer = setTimeout(() => ($('notice').hidden = true), 5000);
 }
 
-async function api(cmd, body = {}) {
+async function api(cmd, body = {}, signal) {
   const r = await fetch('/api/' + cmd, {
+    signal,
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
@@ -399,6 +400,13 @@ async function connectToReceiver(p) {
 
   try {
     const info = await api('verify', { Peer: p.ID });
+    const route = $('sendRoute');
+    // Standalone receivers already own a group. Never start a second one.
+    const auto = (info.mode || 'LAN') === 'LAN' &&
+      ((state.platform === 'android' && ['windows', 'android'].includes(info.platform)) ||
+       (state.platform === 'windows' && info.platform === 'android'));
+    route.value = auto ? 'hotspot' : 'lan';
+    route.options[0].disabled = !auto;
     sendPeer = { ...p, Mode: info.mode || 'LAN', Name: info.name || p.Name };
     openPicker();
   } catch (e) {
@@ -608,14 +616,35 @@ $('sendConfirmBtn').onclick = run(async () => {
   $('sendWaitingAccept').hidden = false;
   $('pickSelectedBar').hidden = true;
 
-  const res = await api('sendBatch', {
-    Peer: sendPeer.ID,
-    Paths: items.map(it => it.path),
-    FileCount: items.length,
-    TotalBytes: totalBytes,
-    Action: 'lan',
-    Mode: sendPeer.Mode || 'LAN'
-  });
+  const action = $('sendRoute').value;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const timeout = setTimeout(cancel, 125000);
+  $('sendCancelWait').addEventListener('click', cancel);
+  $('sendBack').addEventListener('click', cancel);
+  $('sendWaitTitle').textContent = action === 'hotspot' ? 'Connecting to hotspot…' : 'Contacting receiver…';
+  $('sendWaitSub').textContent = action === 'hotspot' ? 'Approve the Wi-Fi prompt on your phone.' : '';
+  let res;
+  try {
+    res = await api('sendBatch', {
+      Peer: sendPeer.ID,
+      Paths: items.map(it => it.path),
+      FileCount: items.length,
+      TotalBytes: totalBytes,
+      Action: action
+    }, controller.signal);
+  } catch (e) {
+    $('sendWaitingAccept').hidden = true;
+    $('pickSelectedBar').hidden = false;
+    if (controller.signal.aborted) throw Error('Connection cancelled or timed out');
+    throw Error(e.message + (action === 'hotspot' ? ' Retry or choose Current network.' : ''));
+  } finally {
+    clearTimeout(timeout);
+    $('sendCancelWait').removeEventListener('click', cancel);
+    $('sendBack').removeEventListener('click', cancel);
+  }
+  $('sendWaitTitle').textContent = 'Waiting for receiver to accept…';
+  $('sendWaitSub').textContent = 'Ask the receiver to tap Accept.';
 
   if (res.Status === 'accepted') {
     $('sendWaitingAccept').hidden = true;
@@ -691,6 +720,10 @@ function renderRecvStep1() {
   addRow('Nearby Wi-Fi devices', nearbyOk, 'perm-nearby');
 }
 
+$('recvAuto').onclick = () => {
+  enterRecvWaiting({ mode: 'LAN', auto: true });
+};
+
 $('recvStartBtn').onclick = () => {
   $('recvStep1').hidden = true;
   $('recvWaiting').hidden = false;
@@ -711,7 +744,7 @@ async function enterRecvWaiting(info) {
   $('recvStep1').hidden = true;
   $('recvWaiting').hidden = false;
   const modeLabel = info.mode || 'LAN';
-  $('recvModeBadge').textContent = modeLabel;
+  $('recvModeBadge').textContent = info.auto ? 'Waiting for automatic hotspot setup' : modeLabel;
   $('recvDeviceLabel').textContent = state ? state.name : 'MAX Share';
   $('recvInstructions').textContent = info.error
     ? `Using existing Wi-Fi (${info.error}). Scan QR from the sender device.`

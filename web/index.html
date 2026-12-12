@@ -156,6 +156,12 @@
         <div id="pickList" class="list"></div>
 
         <div id="pickSelectedBar" class="selected-bar" hidden>
+          <label>Connection
+            <select id="sendRoute">
+              <option value="hotspot">Automatic hotspot</option>
+              <option value="lan">Current network</option>
+            </select>
+          </label>
           <div>
             <strong id="pickSummary">0 items selected</strong>
             <div id="pickChips" class="chips"></div>
@@ -165,7 +171,7 @@
 
         <div id="sendWaitingAccept" class="center-box" hidden>
           <div class="spinner"></div>
-          <h3>Waiting for receiver to accept…</h3>
+          <h3 id="sendWaitTitle">Waiting for receiver to accept…</h3>
           <p id="sendWaitSub">Ask the receiver to tap Accept.</p>
           <button id="sendCancelWait" class="ghost">Cancel</button>
         </div>
@@ -182,8 +188,10 @@
         <p>Checking permissions and receive storage space…</p>
         <div id="recvPermList" class="checklist"></div>
         <div class="bar">
-          <button id="recvStartBtn" class="primary">Start receiving</button>
+          <button id="recvAuto" class="primary">Automatic hotspot</button>
+          <button id="recvStartBtn">Create standalone hotspot</button>
         </div>
+        <p>For automatic setup, start on the same Wi-Fi. The hotspot starts when the sender taps Send now. Use standalone if you have no shared network.</p>
       </div>
       <div id="recvWaiting" class="center-box" hidden>
         <span id="recvModeBadge" class="status-pill">Preparing connection…</span>

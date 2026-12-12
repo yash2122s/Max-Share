@@ -492,7 +492,7 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		if e != nil {
 			return nil, e
 		}
-		mode := in.Mode
+		mode := "LAN"
 		if in.Action == "hotspot" {
 			if e := a.prepareSend(ctx, p); e != nil {
 				return nil, e
@@ -501,11 +501,16 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 			if !ok {
 				return nil, errors.New("trust revoked")
 			}
-			if mode == "" {
-				mode = "Direct Hotspot"
-			}
-		} else if mode == "" {
-			mode = "LAN"
+		}
+		// A receiver advertising a group does not prove this peer joined it.
+		a.mu.Lock()
+		s := a.direct
+		if s != nil && s.Peer == p.ID && s.Failure == "" && s.Addr != "" && s.Addr == p.Addr {
+			mode = "Direct Hotspot"
+		}
+		a.mu.Unlock()
+		if in.Action == "hotspot" && mode != "Direct Hotspot" {
+			return nil, errors.New("hotspot route lost before transfer")
 		}
 		r, e := a.request(ctx, p, "/offer/request", nil, map[string]any{
 			"Paths":      granted,

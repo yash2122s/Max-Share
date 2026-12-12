@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -256,7 +257,7 @@ func (a *Engine) peer(id string) (Peer, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	p, ok := a.cfg.Peers[id]
-	if s := a.direct; ok && s != nil && s.Peer == id && s.Addr != "" {
+	if s := a.direct; ok && s != nil && s.Peer == id && s.Addr != "" && s.Failure == "" {
 		p.Addr = s.Addr
 	}
 	return p, ok
@@ -316,7 +317,7 @@ func (a *Engine) remote(w http.ResponseWriter, r *http.Request) {
 		if mode == "" {
 			mode = "LAN"
 		}
-		reply(w, map[string]any{"id": a.id, "name": name, "mode": mode})
+		reply(w, map[string]any{"id": a.id, "name": name, "mode": mode, "platform": runtime.GOOS})
 		return
 	}
 	if r.URL.Path == "/job" {
