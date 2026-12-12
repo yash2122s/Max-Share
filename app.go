@@ -245,6 +245,8 @@ func (a *Engine) admin(w http.ResponseWriter, r *http.Request) {
 }
 func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) {
 	switch cmd {
+	case "qrHost", "qrJoin", "qrStatus", "qrStop":
+		return a.qrAction(ctx, cmd, in)
 	case "state":
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -509,7 +511,7 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 			mode = "Direct Hotspot"
 		}
 		a.mu.Unlock()
-		if in.Action == "hotspot" && mode != "Direct Hotspot" {
+		if (in.Action == "hotspot" || in.Action == "direct") && mode != "Direct Hotspot" {
 			return nil, errors.New("hotspot route lost before transfer")
 		}
 		r, e := a.request(ctx, p, "/offer/request", nil, map[string]any{

@@ -11,6 +11,9 @@ $legacy.Passphrase = $password
 try {
     $publisher.Start()
     Start-Sleep -Milliseconds 750
+    if ($env:MAX_READY_FILE -and $publisher.Status.ToString() -eq 'Started') {
+        [IO.File]::WriteAllText($env:MAX_READY_FILE, 'ready')
+    }
     while ($publisher.Status.ToString() -eq 'Started' -and (Get-Process -Id ([int]$env:MAX_SHARE_PARENT) -ErrorAction SilentlyContinue)) {Start-Sleep -Seconds 1}
     throw 'Wi-Fi Direct group owner stopped'
 } finally {$publisher.Stop()}

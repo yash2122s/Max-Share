@@ -262,7 +262,7 @@ input, select {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-#inv img, #recvQR img { display: block; width: min(240px, 100%); margin: 12px auto; border-radius: 12px; }
+#pcQR img, #inv img, #recvQR img { display: block; width: min(320px, 100%); margin: 12px auto; border-radius: 12px; }
 #camera { width: min(100%, 400px); border-radius: 12px; }
 
 .checklist .check-item {

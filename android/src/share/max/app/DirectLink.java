@@ -56,7 +56,19 @@ final class DirectLink {
  void host(JSONObject p,String id)throws Exception{
   if(wifi==null)throw new IOException("Wi-Fi Direct unavailable");channel=wifi.initialize(activity,activity.getMainLooper(),()->result(id,0,"Wi-Fi Direct channel closed"));
   WifiP2pConfig cfg=new WifiP2pConfig.Builder().setNetworkName(p.getString("SSID")).setPassphrase(p.getString("Password")).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).build();
-  wifi.createGroup(channel,cfg,new WifiP2pManager.ActionListener(){public void onSuccess(){ownsGroup=true;}public void onFailure(int reason){result(id,0,"5 GHz group could not start ("+reason+"). Stop any existing hotspot or use Existing LAN.");}});
+  wifi.createGroup(channel,cfg,new WifiP2pManager.ActionListener(){
+   public void onSuccess(){if(id.equals(current)){ownsGroup=true;result(id,0,"");}}
+   public void onFailure(int reason){
+    if(!id.equals(current)||stopped)return;
+    try{
+     WifiP2pConfig fallback=new WifiP2pConfig.Builder().setNetworkName(p.getString("SSID")).setPassphrase(p.getString("Password")).build();
+     wifi.createGroup(channel,fallback,new WifiP2pManager.ActionListener(){
+      public void onSuccess(){if(id.equals(current)){ownsGroup=true;result(id,0,"");}}
+      public void onFailure(int code){result(id,0,"Hotspot unavailable ("+code+"). Stop other hotspots or use LAN.");}
+     });
+    }catch(Exception e){result(id,0,"Hotspot unavailable. Try LAN.");}
+   }
+  });
  }
  void join(JSONObject p,String id)throws Exception{
   WifiNetworkSpecifier spec=new WifiNetworkSpecifier.Builder().setSsid(p.getString("SSID")).setWpa2Passphrase(p.getString("Password")).build();
@@ -87,5 +99,6 @@ final class DirectLink {
  static void pump(Socket from,Socket to){try{byte[] buf=new byte[65536];InputStream in=from.getInputStream();OutputStream out=to.getOutputStream();int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);to.shutdownOutput();}catch(IOException e){try{to.close();}catch(IOException ignored){}}}
  void closeListener(){if(listener!=null){try{listener.close();}catch(IOException ignored){}listener=null;}}
  void clearClient(){closeListener();if(callback!=null){try{cm.unregisterNetworkCallback(callback);}catch(Exception ignored){}callback=null;}}
- void close(){stopped=true;handler.removeCallbacks(poll);clearClient();if(ownsGroup&&channel!=null)wifi.removeGroup(channel,null);}
+ void disconnect(){current="";waiting=null;clearClient();if(ownsGroup&&channel!=null)wifi.removeGroup(channel,null);ownsGroup=false;}
+ void close(){stopped=true;handler.removeCallbacks(poll);disconnect();}
 }

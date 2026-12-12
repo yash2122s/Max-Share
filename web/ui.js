@@ -24,7 +24,7 @@ let pickItems = [];
 let pickSelected = new Map(); // path -> { name, path, size, dir }
 
 // Receive flow state
-let recvActive = false;
+let qrController, qrTimer, qrActive = false, scanForReceive = false;
 
 function toast(msg) {
   $('notice').textContent = msg;
@@ -89,8 +89,8 @@ function getNativeStatus() {
 window.onNativeStatus = () => {
   getNativeStatus();
   if (!$('setupWizard').hidden) renderSetupStep();
-  if (!$('sendStep1').hidden) renderSendStep1();
-  if (!$('recvStep1').hidden) renderRecvStep1();
+  if (!$('sendFlow').hidden && !$('sendStep1').hidden) renderSendStep1();
+  if (!$('receiveFlow').hidden && !$('recvStep1').hidden) renderRecvStep1();
 };
 
 function hideAllViews() {
@@ -266,6 +266,7 @@ function startSendFlow() {
 }
 
 $('sendBack').onclick = () => {
+  if (qrActive && $('sendStep4').hidden) closeQR().catch(e=>toast(e.message));
   clearInterval(sendWaitTimer);
   sendWaitTimer = null;
   tab('home');
@@ -315,22 +316,22 @@ $('sendOpenWifi').onclick = () => native && native.action('wifi-panel');
 $('sendGrantNearby').onclick = () => native && native.action('perm-nearby');
 $('sendStep1Next').onclick = () => showSendStep2();
 
-let directPeersCache = [];
-window.onDirectPeers = arr => {
-  directPeersCache = Array.isArray(arr) ? arr : [];
-  if (!$('sendStep2').hidden) renderReceiverList();
-};
-
 function showSendStep2() {
   showSendStep(2);
   $('sendStepTitle').textContent = 'Send · Choose receiver';
+  if (!$('sendFlow').hidden && native) $('sendHint').textContent = 'Tap Receive on the other phone or PC, then scan its MAX Share QR. No router needed.';
   renderReceiverList();
-  if (native) native.action('scan-direct');
+  scanForReceive = false;
+  $('sendScanQR').hidden = !native;
+  if (!native && state.platform === 'windows') {
+    $('sendHint').textContent = 'On your phone, tap Receive → Scan PC QR. Allow the Wi-Fi connection.';
+    hostQR(true);
+  }
 }
 
 $('sendRescan').onclick = run(async () => {
   await refresh();
-  if (native) native.action('scan-direct');
+
   renderReceiverList();
 });
 $('sendScanQR').onclick = () => {
@@ -345,7 +346,7 @@ function renderReceiverList() {
   const peers = state ? Object.values(state.peers || {}) : [];
   const seen = state ? Object.values(state.seen || {}) : [];
 
-  if (!peers.length && !seen.length && !directPeersCache.length) {
+  if (!peers.length && !seen.length) {
     const p = document.createElement('p');
     p.className = 'muted';
     p.textContent = 'No receivers found yet. Open Receive on the other device or tap Scan QR.';
@@ -375,23 +376,12 @@ function renderReceiverList() {
     host.append(r);
   }
 
-  for (const d of directPeersCache) {
-    const r = document.createElement('div');
-    r.className = 'row';
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    meta.innerHTML = `<strong>${esc(d.name || 'Wi-Fi Direct device')}</strong><small>Wi-Fi Direct peer</small>`;
-    r.append(meta, btn('Connect', () => {
-      if (native) native.action('join-direct:' + d.mac);
-      toast('Connecting via Wi-Fi Direct…');
-    }));
-    host.append(r);
-  }
 }
 
-async function connectToReceiver(p) {
+async function connectToReceiver(p, direct = false) {
+  if (!direct && qrActive) await closeQR();
   if (native) native.action('stop-scan');
-  sendPeer = p;
+  sendPeer = {...p, direct};
   showSendStep(3);
   $('sendStepTitle').textContent = 'Send · Connecting';
   $('sendConnectingTitle').textContent = `Connecting to ${p.Name}…`;
@@ -401,15 +391,8 @@ async function connectToReceiver(p) {
 
   try {
     const info = await api('verify', { Peer: p.ID });
-    const route = $('sendRoute');
-    // Standalone receivers already own a group. Never start a second one.
-    const auto = (info.mode || 'LAN') === 'LAN' &&
-      ((state.platform === 'android' && ['windows', 'android'].includes(info.platform)) ||
-       (state.platform === 'windows' && info.platform === 'android'));
-    route.value = auto ? 'hotspot' : 'lan';
-    route.options[0].disabled = !auto;
-    sendPeer = { ...p, Mode: info.mode || 'LAN', Name: info.name || p.Name };
-    openPicker();
+    sendPeer = { ...p, direct, Mode: info.mode || 'LAN', Name: info.name || p.Name };
+    await openPicker();
   } catch (e) {
     $('sendSpinner').hidden = true;
     $('sendConnectingTitle').textContent = `Could not reach ${p.Name}`;
@@ -418,7 +401,7 @@ async function connectToReceiver(p) {
   }
 }
 
-$('sendRetryConn').onclick = () => sendPeer && connectToReceiver(sendPeer);
+$('sendRetryConn').onclick = () => sendPeer && connectToReceiver(sendPeer, sendPeer.direct);
 $('sendChangeDev').onclick = () => showSendStep2();
 
 // ================= MODERN FILE & FOLDER PICKER =================
@@ -617,14 +600,14 @@ $('sendConfirmBtn').onclick = run(async () => {
   $('sendWaitingAccept').hidden = false;
   $('pickSelectedBar').hidden = true;
 
-  const action = $('sendRoute').value;
+  const action = sendPeer.direct ? 'direct' : 'lan';
   const controller = new AbortController();
   const cancel = () => controller.abort();
   const timeout = setTimeout(cancel, 125000);
   $('sendCancelWait').addEventListener('click', cancel);
   $('sendBack').addEventListener('click', cancel);
-  $('sendWaitTitle').textContent = action === 'hotspot' ? 'Connecting to hotspot…' : 'Contacting receiver…';
-  $('sendWaitSub').textContent = action === 'hotspot' ? 'Approve the Wi-Fi prompt on your phone.' : '';
+  $('sendWaitTitle').textContent = 'Contacting receiver…';
+  $('sendWaitSub').textContent = '';
   let res;
   try {
     res = await api('sendBatch', {
@@ -638,7 +621,7 @@ $('sendConfirmBtn').onclick = run(async () => {
     $('sendWaitingAccept').hidden = true;
     $('pickSelectedBar').hidden = false;
     if (controller.signal.aborted) throw Error('Connection cancelled or timed out');
-    throw Error(e.message + (action === 'hotspot' ? ' Retry or choose Current network.' : ''));
+    throw Error(e.message + (action === 'direct' ? ' Reconnect with a fresh QR.' : ''));
   } finally {
     clearTimeout(timeout);
     $('sendCancelWait').removeEventListener('click', cancel);
@@ -683,103 +666,111 @@ $('sendCancelWait').onclick = () => {
 };
 
 // ================= RECEIVE FLOW =================
+async function closeQR() {
+  clearTimeout(qrTimer);
+  qrController?.abort();
+  qrController = null;
+  if (qrActive) {
+    await api('qrStop');
+    if (native) native.action('disconnect-qr');
+  }
+  qrActive = false;
+  $('endDirect').hidden = true;
+  $('recvQR').replaceChildren();
+  $('pcQR').replaceChildren();
+}
+
 function startReceiveFlow() {
   hideAllViews();
   $('receiveFlow').hidden = false;
+  $('scanPC').hidden = !native;
   $('recvStep1').hidden = false;
   $('recvWaiting').hidden = true;
   renderRecvStep1();
 }
 
 function renderRecvStep1() {
+  if ($('receiveFlow').hidden) return;
   const ns = getNativeStatus();
-  const list = $('recvPermList');
-  list.replaceChildren();
-  if (!native) {
-    $('recvStep1').hidden = true;
-    enterRecvWaiting({ mode: 'LAN', band: 'Existing Wi-Fi / Ethernet', ssid: '', pass: '' });
+  if (native && ns && (!ns.wifiEnabled || !ns.nearbyGranted)) {
+    const wifi = !ns.wifiEnabled;
+    $('recvPermList').replaceChildren(btn(wifi ? 'Turn on Wi-Fi' : 'Allow nearby devices',
+      () => native.action(wifi ? 'wifi-panel' : 'perm-nearby'), 'primary'));
+    $('recvStartBtn').hidden = false;
+    $('recvStartBtn').textContent = 'Check again';
     return;
   }
-  const notifyOk = ns ? ns.notificationsGranted : true;
-  const nearbyOk = ns ? ns.nearbyGranted : true;
-  const addRow = (lbl, ok, act) => {
-    const d = document.createElement('div');
-    d.className = 'check-item';
-    const s = document.createElement('span');
-    s.textContent = lbl;
-    d.append(s);
-    if (ok) {
-      const st = document.createElement('strong');
-      st.textContent = '✓ Ready';
-      d.append(st);
-    } else {
-      d.append(btn('Allow', () => native.action(act), 'primary'));
-    }
-    list.append(d);
-  };
-  addRow('Notifications (background transfer)', notifyOk, 'perm-notify');
-  addRow('Nearby Wi-Fi devices', nearbyOk, 'perm-nearby');
+  hostQR(false);
 }
 
-$('recvAuto').onclick = () => {
-  enterRecvWaiting({ mode: 'LAN', auto: true });
-};
-
-$('recvStartBtn').onclick = () => {
+function receiverView(title, hint) {
   $('recvStep1').hidden = true;
   $('recvWaiting').hidden = false;
-  $('recvModeBadge').textContent = 'Starting receiver connection…';
-  if (native) {
-    native.action('receive-start');
-  } else {
-    enterRecvWaiting({ mode: 'LAN', band: 'Wi-Fi / Ethernet', ssid: '', pass: '' });
-  }
-};
+  $('recvTitle').textContent = title;
+  $('recvInstructions').textContent = hint;
+  $('recvModeBadge').textContent = state?.name || 'MAX Share';
+  $('recvQR').replaceChildren();
+  $('restartQR').hidden = true;
+}
 
-window.onReceiveReady = info => {
-  enterRecvWaiting(info);
-};
+function showQR(target, image) {
+  const img = new Image();
+  img.src = image;
+  img.alt = 'Private pairing QR';
+  $(target).replaceChildren(img);
+}
 
-async function enterRecvWaiting(info) {
-  recvActive = true;
-  $('recvStep1').hidden = true;
-  $('recvWaiting').hidden = false;
-  const modeLabel = info.mode || 'LAN';
-  $('recvModeBadge').textContent = info.auto ? 'Waiting for automatic hotspot setup' : modeLabel;
-  $('recvDeviceLabel').textContent = state ? state.name : 'MAX Share';
-  $('recvInstructions').textContent = info.error
-    ? `Using existing Wi-Fi (${info.error}). Scan QR from the sender device.`
-    : 'Ask the sender to select this device or scan the QR code below.';
-
-  api('netmode', { Mode: modeLabel }).catch(() => {});
-
-  const ns = getNativeStatus();
-  if (ns && ns.roots && ns.roots.length) {
-    $('recvFreeSpace').textContent = `Available space: ${fmtSize(ns.roots[0].freeBytes)}`;
-  } else {
-    $('recvFreeSpace').textContent = '';
-  }
-
+async function hostQR(sending) {
+  if (!sending) receiverView('Starting hotspot…', 'Keep MAX Share open.');
+  const target = sending ? 'pcQR' : 'recvQR';
+  let ctrl;
   try {
-    const inv = await api('invite', { Value: '' });
-    const img = new Image();
-    img.src = inv.image;
-    img.alt = 'Receiver QR code';
-    $('recvQR').replaceChildren(img);
-  } catch (e) {
-    $('recvQR').textContent = e.message;
+    if (qrActive) await closeQR();
+    ctrl = qrController = new AbortController();
+    qrActive = true;
+    $('endDirect').hidden = false;
+    $(target).textContent = 'Preparing connection…';
+    const v = await api('qrHost', {}, ctrl.signal);
+    if (ctrl.signal.aborted) return;
+    if (!sending) receiverView('Ready to receive', 'On the sending phone tap Send → Scan receiver QR. Scan only with a device you trust. Expires in 3 minutes.');
+    showQR(target, v.image);
+    const check = async () => {
+      if (ctrl.signal.aborted) return;
+      try {
+        const {peer} = await api('qrStatus', {}, ctrl.signal);
+        if (!peer) { qrTimer = setTimeout(check, 1000); return; }
+        $(target).replaceChildren();
+        if (sending) await connectToReceiver({ID:peer,Name:'phone'}, true);
+        else receiverView('Connected', 'Waiting for files. Review the incoming request.');
+      } catch(e) { fail(e); }
+    };
+    qrTimer = setTimeout(check, 1000);
+  } catch(e) { fail(e); }
+  function fail(e) {
+    if (ctrl?.signal.aborted) return;
+    if (sending) $(target).replaceChildren(e.message,btn('Retry',()=>hostQR(true)));
+    else {
+      receiverView('Hotspot unavailable', e.message);
+      $('restartQR').hidden = false;
+    }
   }
 }
 
-function stopReceive() {
-  recvActive = false;
-  if (native) native.action('receive-stop');
-  api('netmode', { Mode: 'LAN' }).catch(() => {});
-  tab('home');
-}
-
-$('recvBack').onclick = stopReceive;
-$('recvStopBtn').onclick = stopReceive;
+$('recvStartBtn').onclick = renderRecvStep1;
+$('restartQR').onclick = renderRecvStep1;
+$('endDirect').onclick = run(closeQR);
+$('recvBack').onclick = run(async()=>{await closeQR();tab('home');});
+$('scanPC').onclick = run(async()=>{
+  await closeQR();
+  scanForReceive = true;
+  receiverView('Scan PC QR', 'Open Send on Windows. Tap Scan PC QR again to retry.');
+  native.action('scan');
+});
+$('recvLan').onclick = run(async()=>{
+  await closeQR();
+  receiverView('LAN', 'Connect both devices to the same network and scan this QR.');
+  showQR('recvQR', (await api('invite')).image);
+});
 $('goSend').onclick = startSendFlow;
 $('goReceive').onclick = startReceiveFlow;
 
@@ -946,7 +937,37 @@ $('pair').onclick = run(async () => {
   toast('Paired with ' + name);
 });
 
-window.scanned = text => {
+window.scanned = async text => {
+  if (text.startsWith('maxshare:direct:')) {
+    if (!native) { toast('Scan the PC QR using your phone.'); return; }
+    const receiving = scanForReceive && !$('receiveFlow').hidden;
+    try {
+      if (qrActive) await closeQR();
+      if (receiving) receiverView('Connecting…', 'Approve the Wi-Fi connection.');
+      else {
+        hideAllViews();
+        $('sendFlow').hidden = false;
+        showSendStep(3);
+        $('sendConnectingTitle').textContent = 'Joining hotspot…';
+        $('sendConnectingSub').textContent = 'Approve the Wi-Fi connection.';
+        $('sendSpinner').hidden = false;
+        $('sendConnActions').hidden = true;
+      }
+      const ctrl = qrController = new AbortController();
+      qrActive = true;
+      $('endDirect').hidden = false;
+      const p = await api('qrJoin', {Value:text},ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      if (receiving) receiverView('Connected to '+p.Name, 'Waiting for files.');
+      else await connectToReceiver(p,true);
+    } catch(e) {
+      if (e.name === 'AbortError') return;
+      if (receiving) receiverView('Scan PC QR again', e.message);
+      else showSendStep2();
+      toast(e.message);
+    }
+    return;
+  }
   $('code').value = text;
   tab('devices');
   toast('QR read. Tap Connect to pair.');

@@ -27,6 +27,9 @@ type directPlan struct {
 	Port                  int
 }
 type directSession struct {
+	QR, Ready           bool
+	Invitation          string
+	Proxy               int
 	Plan                directPlan
 	Peer, Addr, Failure string
 	Started             time.Time
@@ -51,7 +54,7 @@ func (a *Engine) installPlan(peer string, p directPlan) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if s := a.direct; s != nil {
-		if s.Peer != peer && time.Since(s.Started) < 2*time.Minute {
+		if s.QR || (s.Peer != peer && time.Since(s.Started) < 2*time.Minute) {
 			return errors.New("hotspot is busy")
 		}
 		for _, j := range a.cfg.Jobs {
@@ -92,6 +95,32 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 		cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
 		hideWindow(cmd)
 		cmd.Env = append(os.Environ(), "MAX_SHARE_AP="+string(b), "MAX_SHARE_PARENT="+strconv.Itoa(os.Getpid()))
+		if s.QR {
+			marker := filepath.Join(a.dir, "ap-"+s.Plan.Nonce)
+			cmd.Env = append(cmd.Env, "MAX_READY_FILE="+marker)
+			defer os.Remove(marker)
+			go func() {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(250 * time.Millisecond):
+						if _, err := os.Stat(marker); err == nil {
+							a.mu.Lock()
+							s.Ready = true
+							a.mu.Unlock()
+							return
+						}
+						a.mu.Lock()
+						failed := s.Failure != ""
+						a.mu.Unlock()
+						if failed {
+							return
+						}
+					}
+				}
+			}()
+		}
 		if e := cmd.Run(); e != nil && ctx.Err() == nil {
 			a.failDirect(s, fmt.Errorf("Windows hotspot unavailable: %w", e))
 		}
@@ -125,6 +154,12 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 			return
 		}
 		a.mu.Lock()
+		if s.QR {
+			s.Ready = s.Plan.Host || v.Proxy > 0
+			s.Proxy = v.Proxy
+			a.mu.Unlock()
+			continue
+		}
 		connected := s.Addr != ""
 		a.mu.Unlock()
 		if connected || s.Plan.Host || v.Proxy < 1 {
@@ -243,7 +278,7 @@ func (a *Engine) prepareSend(ctx context.Context, p Peer) error {
 	}
 	_, port, _ := net.SplitHostPort(p.Addr)
 	n, _ := strconv.Atoi(port)
-	if s != nil && s.Peer == p.ID {
+	if s != nil && !s.QR && s.Peer == p.ID {
 		n = s.Plan.Port
 	}
 	nonce := token(16)

@@ -24,7 +24,7 @@ public class Main extends Activity {
   WifiManager.LocalOnlyHotspotReservation hotspot;
   WifiP2pManager p2p;
   WifiP2pManager.Channel channel;
-  boolean ownsP2pGroup;
+
 
   void note(String s) {
     Toast.makeText(this, s, Toast.LENGTH_LONG).show();
@@ -223,24 +223,8 @@ public class Main extends Activity {
         startActivityForResult(i, 23);
         return;
       }
-      if (s.equals("receive-stop")) {
-        if (hotspot != null) {
-          hotspot.close();
-          hotspot = null;
-        }
-        if (ownsP2pGroup && p2p != null && channel != null) {
-          ownsP2pGroup = false;
-          p2p.removeGroup(channel, null);
-        }
-        return;
-      }
-      if (s.equals("receive-start")) {
-        String perm =
-            Build.VERSION.SDK_INT >= 33
-                ? Manifest.permission.NEARBY_WIFI_DEVICES
-                : Manifest.permission.ACCESS_FINE_LOCATION;
-        if (!permission(perm, s)) return;
-        startReceiverGroup();
+      if (s.equals("disconnect-qr")) {
+        direct.disconnect();
         return;
       }
       if (s.equals("stop-scan")) {
@@ -424,111 +408,10 @@ public class Main extends Activity {
     }
   }
 
-  void startReceiverGroup() {
-    p2p = (WifiP2pManager) getSystemService(WIFI_P2P_SERVICE);
-    if (p2p != null) {
-      if (channel == null) channel = p2p.initialize(this, getMainLooper(), () -> channel = null);
-      String nonce = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-      String pass = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-      WifiP2pConfig cfg =
-          new WifiP2pConfig.Builder()
-              .setNetworkName("DIRECT-MS-" + nonce)
-              .setPassphrase(pass)
-              .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ)
-              .build();
-      p2p.createGroup(
-          channel,
-          new WifiP2pManager.ActionListener() {
-            public void onSuccess() {
-              ownsP2pGroup = true;
-              p2p.requestGroupInfo(
-                  channel,
-                  g -> {
-                    if (g != null) {
-                      int freq = g.getFrequency();
-                      String band = freq >= 5000 ? "5 GHz" : (freq > 0 ? "2.4 GHz" : "Auto");
-                      emitReceiveReady(
-                          band + " Wi-Fi Direct", band, g.getNetworkName(), g.getPassphrase(), "");
-                    } else {
-                      emitReceiveReady("Wi-Fi Direct", "Auto", cfg.getNetworkName(), pass, "");
-                    }
-                  });
-            }
-
-            public void onFailure(int reason) {
-              startLocalHotspotFallback();
-            }
-          });
-      return;
-    }
-    startLocalHotspotFallback();
-  }
-
-  void startLocalHotspotFallback() {
-    if (hotspot != null) {
-      hotspot.close();
-      hotspot = null;
-    }
-    WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
-    if (wifi == null) {
-      emitReceiveReady("LAN", "Existing Wi-Fi", "", "", "Hotspot unavailable");
-      return;
-    }
-    wifi.startLocalOnlyHotspot(
-        new WifiManager.LocalOnlyHotspotCallback() {
-          public void onStarted(WifiManager.LocalOnlyHotspotReservation r) {
-            hotspot = r;
-            SoftApConfiguration cfg = r.getSoftApConfiguration();
-            String band = readHotspotBand(cfg);
-            String ssid = readHotspotSsid(cfg);
-            emitReceiveReady(band + " Hotspot", band, ssid, cfg.getPassphrase(), "");
-          }
-
-          public void onStopped() {
-            hotspot = null;
-          }
-
-          public void onFailed(int reason) {
-            emitReceiveReady(
-                "LAN", "Existing Wi-Fi", "", "", "Hotspot unavailable (" + reason + ")");
-          }
-        },
-        h);
-  }
-
-  static String readHotspotBand(SoftApConfiguration cfg) {
-    try {
-      Object val = cfg.getClass().getMethod("getBand").invoke(cfg);
-      if (val instanceof Integer) {
-        int b = ((Integer) val).intValue();
-        // SoftApConfiguration constants: BAND_2GHZ=1, BAND_5GHZ=2, BAND_6GHZ=4
-        if ((b & 4) != 0 && (b & 1) == 0) return "6 GHz";
-        if ((b & 2) != 0 && (b & 1) == 0) return "5 GHz";
-        if ((b & 1) != 0) return "2.4 GHz";
-      }
-    } catch (Exception ignored) {
-    }
-    return "2.4 GHz";
-  }
-
   @SuppressWarnings("deprecation")
   static String readHotspotSsid(SoftApConfiguration cfg) {
     String s = cfg.getSsid();
     return s == null ? "" : s;
-  }
-
-  void emitReceiveReady(String mode, String band, String ssid, String pass, String err) {
-    try {
-      JSONObject o =
-          new JSONObject()
-              .put("mode", mode)
-              .put("band", band)
-              .put("ssid", ssid == null ? "" : ssid)
-              .put("pass", pass == null ? "" : pass)
-              .put("error", err == null ? "" : err);
-      emitJs("window.onReceiveReady&&window.onReceiveReady(" + o.toString() + ")");
-    } catch (Exception ignored) {
-    }
   }
 
   void discoverDirectPeers() {
@@ -687,7 +570,6 @@ public class Main extends Activity {
     if (storage != null) storage.close();
     h.removeCallbacksAndMessages(null);
     if (hotspot != null) hotspot.close();
-    if (ownsP2pGroup && p2p != null && channel != null) p2p.removeGroup(channel, null);
     if (web != null) web.destroy();
     super.onDestroy();
   }

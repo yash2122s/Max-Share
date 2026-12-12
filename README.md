@@ -24,9 +24,10 @@ Verify downloads against `SHA256SUMS.txt` included in each release.
 ## Quick Start
 
 1. Open **MAX Share** on both devices and complete the short first-run permission setup.
-2. On the receiving device, tap **Receive** (shows **Ready to receive** + QR code).
-3. On the sending device, tap **Send**, select the receiver (or scan QR), pick your files/folders, and tap **Send now**.
-4. Tap **Accept** on the receiver to start the transfer.
+2. For phone to phone, tap **Receive** on the destination, then **Send → Scan receiver QR** on the source. No shared Wi-Fi or prior pairing is required. Keep both apps open and approve the Wi-Fi prompt.
+3. For phone to PC, open **Receive** on Windows and scan its QR from **Send** on Android. For PC to phone, open **Send** on Windows and **Receive → Scan PC QR** on Android. Windows hosts the link in both directions.
+4. Choose files after verification, tap **Send now**, then **Accept** on the receiving device unless automatic acceptance is enabled. Use **Transfers → Disconnect hotspot** when finished.
+5. Keep the QR private. It grants device trust and contains hotspot credentials. It expires after three minutes or one pairing. To revoke trust, use Devices → Forget. If hotspot mode is unavailable, connect to a shared LAN and choose **Use LAN** on the receiver and **Use existing Wi-Fi or Ethernet** on the sender.
 
 ## Build & Test
 

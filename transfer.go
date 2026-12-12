@@ -484,6 +484,15 @@ var transferBufPool = sync.Pool{
 }
 
 func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterAt, remotePath string, offset, size int64) error {
+	workers := 6
+	// Spend the extra sockets only on a single large direct transfer.
+	if j.Mode == "Direct Hotspot" && size-offset >= 256<<20 && len(a.workers) == 1 && len(j.Items) <= 1 {
+		workers = 8
+	}
+	return a.fetchRanges(ctx, j, p, f, remotePath, offset, size, workers)
+}
+
+func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt, remotePath string, offset, size int64, workers int) error {
 	type chunk struct {
 		off, n int64
 	}
@@ -535,7 +544,6 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterA
 		}
 	}
 	var writers sync.WaitGroup
-	const workers = 6
 	for range workers {
 		writers.Add(1)
 		go func() {

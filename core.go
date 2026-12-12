@@ -282,17 +282,26 @@ func (a *Engine) remote(w http.ResponseWriter, r *http.Request) {
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if m.Token == "" || m.Token != a.invite || time.Now().After(a.expires) {
+		s := a.direct
+		qrPair := s != nil && s.QR && s.Plan.Host && s.Ready && s.Failure == "" && s.Invitation == m.Token && time.Since(s.Started) < 3*time.Minute
+		if m.Token == "" || (!qrPair && (m.Token != a.invite || time.Now().After(a.expires))) {
 			http.Error(w, "invitation expired", 403)
 			return
 		}
-		a.invite = ""
+		if !qrPair {
+			a.invite = ""
+		}
 		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		a.cfg.Peers[id] = Peer{id, m.Name, net.JoinHostPort(ip, fmt.Sprint(m.Port))}
 		if e := a.save(); e != nil {
 			delete(a.cfg.Peers, id)
 			http.Error(w, e.Error(), 500)
 			return
+		}
+		if qrPair {
+			s.Invitation = ""
+			s.Peer = id
+			s.Addr = a.cfg.Peers[id].Addr
 		}
 		reply(w, a.cfg.Name)
 		return
