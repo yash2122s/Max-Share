@@ -374,10 +374,9 @@ func TestAddressesPrioritization(t *testing.T) {
 }
 
 func TestHealthVerifyAndIncomingConfirm(t *testing.T) {
-	sender, sAddr := node(t)
+	sender, _ := node(t)
 	receiver, rAddr := node(t)
 	pairNodes(t, receiver, sender, rAddr)
-	pairNodes(t, sender, receiver, sAddr)
 
 	// 1. Verify handshake
 	v, err := sender.action(t.Context(), "verify", Input{Peer: receiver.id})
@@ -432,7 +431,7 @@ func TestHealthVerifyAndIncomingConfirm(t *testing.T) {
 	}
 
 	// 4. Wait for completion and SHA-256 verification
-	j := waitFor(t, receiver, jobID, "Complete")
+	j := waitJob(t, receiver, jobID)
 	if !j.Verified {
 		t.Fatal("expected SHA-256 Verified=true on completed job")
 	}
