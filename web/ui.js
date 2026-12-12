@@ -100,6 +100,7 @@ function hideAllViews() {
 }
 
 function tab(t) {
+  stopNearby();
   currentTab = t;
   hideAllViews();
   if ($(t)) $(t).hidden = false;
@@ -266,6 +267,7 @@ function startSendFlow() {
 }
 
 $('sendBack').onclick = () => {
+  stopNearby();
   if (qrActive && $('sendStep4').hidden) closeQR().catch(e=>toast(e.message));
   clearInterval(sendWaitTimer);
   sendWaitTimer = null;
@@ -316,7 +318,29 @@ $('sendOpenWifi').onclick = () => native && native.action('wifi-panel');
 $('sendGrantNearby').onclick = () => native && native.action('perm-nearby');
 $('sendStep1Next').onclick = () => showSendStep2();
 
+let nearbyCode = '';
+window.btStatus = msg => {
+  $($('receiveFlow').hidden ? 'btNote' : 'btHostNote').textContent = msg;
+};
+window.btFound = (addr,name) => {
+  $('btList').append(btn(name,()=> {
+    if (confirm('Pair with '+name+' and grant access to your shared folder?')) native.action('bt-connect:'+addr);
+  }));
+};
+$('findNearby').onclick = () => {
+  $('btList').replaceChildren();
+  native.action('bt-start:');
+};
+$('btHost').onclick = () => { if(nearbyCode) native.action('bt-start:'+nearbyCode); };
+function stopNearby(){
+  if(native)native.action('bt-stop');
+  nearbyCode='';
+  $('btHost').hidden=true;
+  $('btList').replaceChildren();
+  $('btNote').textContent=$('btHostNote').textContent='';
+}
 function showSendStep2() {
+  $('findNearby').hidden = !native;
   showSendStep(2);
   $('sendStepTitle').textContent = 'Send · Choose receiver';
   if (!$('sendFlow').hidden && native) $('sendHint').textContent = 'Tap Receive on the other phone or PC, then scan its MAX Share QR. No router needed.';
@@ -667,6 +691,7 @@ $('sendCancelWait').onclick = () => {
 
 // ================= RECEIVE FLOW =================
 async function closeQR() {
+  stopNearby();
   clearTimeout(qrTimer);
   qrController?.abort();
   qrController = null;
@@ -734,11 +759,17 @@ async function hostQR(sending) {
     if (ctrl.signal.aborted) return;
     if (!sending) receiverView('Ready to receive', 'On the sending phone tap Send → Scan receiver QR. Scan only with a device you trust. Expires in 3 minutes.');
     showQR(target, v.image);
+    if(native && !sending){
+      nearbyCode=v.code;
+      $('btHost').hidden=false;
+      $('recvInstructions').textContent='Tap Allow nearby pairing, then choose Find nearby phones on the sender. Or scan this private QR within 3 minutes.';
+    }
     const check = async () => {
       if (ctrl.signal.aborted) return;
       try {
         const {peer} = await api('qrStatus', {}, ctrl.signal);
         if (!peer) { qrTimer = setTimeout(check, 1000); return; }
+        stopNearby();
         $(target).replaceChildren();
         if (sending) await connectToReceiver({ID:peer,Name:'phone'}, true);
         else receiverView('Connected', 'Waiting for files. Review the incoming request.');
@@ -748,6 +779,7 @@ async function hostQR(sending) {
   } catch(e) { fail(e); }
   function fail(e) {
     if (ctrl?.signal.aborted) return;
+    stopNearby();
     if (sending) $(target).replaceChildren(e.message,btn('Retry',()=>hostQR(true)));
     else {
       receiverView('Hotspot unavailable', e.message);
@@ -850,6 +882,17 @@ function renderJobs(jobs) {
     diag.style.width = '100%';
     diag.innerHTML = `<summary class="muted" style="font-size:12px;cursor:pointer">Details &amp; Diagnostics</summary><small class="muted">Saved to: ${j.Outgoing ? 'Remote device' : 'MAX Share/Received'} ${j.Dest ? '(' + esc(j.Dest) + ')' : ''}</small>`;
 
+    const stats = j.Turbo;
+    if (stats && (stats.Streams || stats.Retries)) {
+      const line = document.createElement('small');
+      line.textContent = 'Turbo · ' + stats.Streams + ' stream limit · ' +
+        (stats.Buffered ? 'Buffered' : 'Inline writes') + ' · Retries ' + stats.Retries +
+        ' · Peak read wait ' + stats.ReadMS + ' ms · Peak write ' + stats.WriteMS + ' ms · ' +
+        (stats.Hint || 'Sampling…');
+      line.style.display = 'block';
+      diag.append(line);
+      diag.open = j.State === 'Transferring' || j.State === 'Reconnecting';
+    }
     card.append(meta, ...controls, pr, diag);
     host.append(card);
   }
@@ -939,6 +982,7 @@ $('pair').onclick = run(async () => {
 
 window.scanned = async text => {
   if (text.startsWith('maxshare:direct:')) {
+    stopNearby();
     if (!native) { toast('Scan the PC QR using your phone.'); return; }
     const receiving = scanForReceive && !$('receiveFlow').hidden;
     try {

@@ -34,6 +34,7 @@ type Job struct {
 	Items                               []string
 	Bytes, Total                        int64
 	Speed                               float64
+	Turbo                               TurboStats
 	Created                             time.Time
 	cancel                              context.CancelFunc
 	running                             bool
@@ -218,7 +219,7 @@ func (a *Engine) run(j *Job) {
 			return
 		}
 		var ne net.Error
-		if !errors.As(err, &ne) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		if !errors.As(err, &ne) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 			return
 		}
 		a.mu.Lock()
@@ -227,6 +228,7 @@ func (a *Engine) run(j *Job) {
 			return
 		}
 		j.State = "Reconnecting"
+		j.Turbo.Retries++
 		j.Detail = err.Error()
 		j.Speed = 0
 		a.mu.Unlock()
@@ -421,7 +423,6 @@ func (a *Engine) fetchFile(ctx context.Context, j *Job, p Peer, root, stage *os.
 	var buf []byte
 	if t.m.Size-offset >= 16<<20 {
 		if e := a.fetchParallel(ctx, j, p, f, t.s, offset, t.m.Size); e != nil {
-			_ = f.Truncate(offset)
 			return e
 		}
 		offset = t.m.Size
@@ -497,7 +498,17 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 		off, n int64
 	}
 	const chunkSize = int64(16 << 20)
+	prefix := writePrefix{next: offset, done: make(map[int64]int64)}
+	var progress sync.Mutex
+	var limit atomic.Int32
+	limit.Store(int32(workers))
+	var tune turboSample
+	tune.start = time.Now()
+	a.mu.Lock()
+	j.Turbo.Streams = workers
+	a.mu.Unlock()
 	ch := make(chan chunk, 12)
+	dispatchDone := make(chan struct{})
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -537,9 +548,21 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 		} else {
 			// At 80 MB/s a 1 MiB block arrives about every 13 ms.
 			// Keep the inline path on fast storage until a write stalls.
-			if time.Since(start) >= 12*time.Millisecond {
+			elapsed := time.Since(start)
+			progress.Lock()
+			prefix.add(b.off, int64(n))
+			if elapsed >= 12*time.Millisecond {
 				buffered.Store(true)
 			}
+			if stats, ready := tune.observe(time.Now(), n, elapsed, int(limit.Load()), workers); ready {
+				limit.Store(int32(stats.Streams))
+				buffered.Store(stats.Buffered)
+				a.mu.Lock()
+				stats.Retries = j.Turbo.Retries
+				j.Turbo = stats
+				a.mu.Unlock()
+			}
+			progress.Unlock()
 			a.recordBytes(j, int64(n))
 		}
 	}
@@ -556,13 +579,26 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 			}
 		}()
 	}
-	for range workers {
+	for index := range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			bp := transferBufPool.Get().(*[]byte)
 			defer func() { transferBufPool.Put(bp) }()
-			for c := range ch {
+			for {
+				for index >= int(limit.Load()) {
+					select {
+					case <-pctx.Done():
+						return
+					case <-dispatchDone:
+						return
+					case <-time.After(150 * time.Millisecond):
+					}
+				}
+				c, ok := <-ch
+				if !ok {
+					return
+				}
 				if pctx.Err() != nil {
 					return
 				}
@@ -578,6 +614,7 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 				}
 				pos := c.off
 				rem := c.n
+				last := time.Now()
 				for rem > 0 {
 					if pctx.Err() != nil {
 						r.Body.Close()
@@ -589,6 +626,10 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 						toRead = rem
 					}
 					nr, re := io.ReadFull(r.Body, buf[:toRead])
+					wait := time.Since(last)
+					progress.Lock()
+					tune.read = max(tune.read, wait)
+					progress.Unlock()
 					if re != nil {
 						r.Body.Close()
 						setErr(re)
@@ -608,6 +649,7 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 					}
 					pos += int64(nr)
 					rem -= int64(nr)
+					last = time.Now()
 				}
 				r.Body.Close()
 			}
@@ -626,9 +668,17 @@ func (a *Engine) fetchRanges(ctx context.Context, j *Job, p Peer, f io.WriterAt,
 		}
 	}
 	close(ch)
+	close(dispatchDone)
 	wg.Wait()
 	close(writes)
 	writers.Wait()
+	if firstErr != nil || ctx.Err() != nil {
+		if file, ok := f.(*os.File); ok {
+			if e := file.Truncate(prefix.next); e != nil {
+				return e
+			}
+		}
+	}
 	if firstErr != nil {
 		return firstErr
 	}

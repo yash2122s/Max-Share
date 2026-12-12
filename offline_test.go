@@ -41,6 +41,17 @@ func TestOfflinePairAndTransfer(t *testing.T) {
 	if phone.cfg.Peers[id].Addr != "" {
 		t.Fatal("proxy persisted")
 	}
+	host.mu.Lock()
+	host.direct.Addr = "127.0.0.1:1"
+	host.mu.Unlock()
+	r, err := phone.request(t.Context(), h, "/direct/rejoin", nil, map[string]int{"Port": phone.port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if p, _ := host.peer(phone.id); p.Addr == "127.0.0.1:1" {
+		t.Fatal("route not restored")
+	}
 	for _, ends := range [][2]*Engine{{phone, host}, {host, phone}} {
 		src, dst := ends[0], ends[1]
 		if err = os.WriteFile(filepath.Join(src.cfg.Share, "test.bin"), []byte("offline"), 0600); err != nil {

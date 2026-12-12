@@ -103,6 +103,8 @@
       <!-- Step 2: Find receiver -->
       <div id="sendStep2" hidden>
         <p id="sendHint">Tap Receive on the other phone or PC, then scan its MAX Share QR. No router needed.</p>
+        <button id="findNearby" hidden class="primary">Find nearby phones</button>
+        <div id="btNote" role="status"></div><div id="btList" class="list"></div>
         <button id="sendScanQR" class="primary">Scan receiver QR</button>
         <div id="pcQR"></div>
         <details><summary>Use existing Wi-Fi or Ethernet</summary>
@@ -195,6 +197,8 @@
         <span id="recvModeBadge" class="status-pill">Preparing connection…</span>
         <h3 id="recvTitle">Starting hotspot…</h3>
         <p id="recvDeviceLabel"></p>
+        <button id="btHost" class="primary" hidden>Allow nearby pairing</button>
+        <p id="btHostNote" role="status"></p>
         <div id="recvQR"></div>
         <p id="recvInstructions" class="muted"></p>
         <p id="recvFreeSpace" class="muted"></p>

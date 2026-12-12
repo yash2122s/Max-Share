@@ -155,7 +155,23 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 		}
 		a.mu.Lock()
 		if s.QR {
+			rejoin := !s.Plan.Host && s.Addr != "" && v.Proxy > 0 && s.Proxy != v.Proxy
 			s.Ready = s.Plan.Host || v.Proxy > 0
+			if rejoin {
+				p := Peer{ID: s.Peer, Addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(v.Proxy))}
+				a.mu.Unlock()
+				attempt, done := context.WithTimeout(ctx, 5*time.Second)
+				r, err := a.request(attempt, p, "/direct/rejoin", nil, map[string]int{"Port": a.port})
+				if err == nil {
+					r.Body.Close()
+					a.mu.Lock()
+					s.Proxy = v.Proxy
+					s.Addr = p.Addr
+					a.mu.Unlock()
+				}
+				done()
+				continue
+			}
 			s.Proxy = v.Proxy
 			a.mu.Unlock()
 			continue
@@ -193,6 +209,22 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 }
 func (a *Engine) directRemote(w http.ResponseWriter, r *http.Request, p Peer) {
 	switch r.URL.Path {
+	case "/direct/rejoin":
+		var v struct{ Port int }
+		if r.Method != "POST" || decode(r, &v) != nil || v.Port < 1 || v.Port > 65535 {
+			http.Error(w, "invalid port", 400)
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		s := a.direct
+		if s == nil || !s.QR || !s.Plan.Host || s.Peer != p.ID || s.Failure != "" {
+			http.Error(w, "inactive hotspot", 409)
+			return
+		}
+		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+		s.Addr = net.JoinHostPort(ip, strconv.Itoa(v.Port))
+		reply(w, true)
 	case "/direct/platform":
 		reply(w, runtime.GOOS)
 	case "/direct/prepare":

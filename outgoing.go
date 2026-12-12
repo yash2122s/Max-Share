@@ -66,6 +66,7 @@ func (a *Engine) follow(j *Job) {
 			j.Total = update.Total
 			j.Bytes = update.Bytes
 			j.Speed = update.Speed
+			j.Turbo = update.Turbo
 			j.Verified = update.Verified
 			if update.Mode != "" {
 				j.Mode = update.Mode

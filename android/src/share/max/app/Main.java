@@ -16,6 +16,7 @@ import java.util.*;
 import org.json.*;
 
 public class Main extends Activity {
+  Nearby nearby;
   DirectLink direct;
   StorageBridge storage;
   WebView web;
@@ -32,6 +33,7 @@ public class Main extends Activity {
 
   public void onCreate(Bundle b) {
     super.onCreate(b);
+    nearby = new Nearby(this);
     direct = new DirectLink(this);
     storage = new StorageBridge(this);
     TextView status = new TextView(this);
@@ -162,6 +164,9 @@ public class Main extends Activity {
 
   void perform(String s) {
     try {
+      if(s.equals("bt-stop")){nearby.stop();return;}
+      if(s.startsWith("bt-start:")){nearby.start(s.substring(9));return;}
+      if(s.startsWith("bt-connect:")){nearby.connect(s.substring(11));return;}
       if (s.equals("wifi-panel")) {
         try {
           startActivityForResult(new Intent(Settings.Panel.ACTION_WIFI), 45);
@@ -391,6 +396,11 @@ public class Main extends Activity {
 
   public void onRequestPermissionsResult(int code, String[] ps, int[] rs) {
     super.onRequestPermissionsResult(code, ps, rs);
+    if(code==75){
+      for(int result:rs)if(result!=0){nearby.stop();nearby.status("Bluetooth permission required. QR is still available.");return;}
+      if(rs.length>0 && nearby.pending!=null)perform("bt-start:"+nearby.pending);
+      return;
+    }
     if (code == 73) {
       direct.authorized(rs.length > 0 && rs[0] == 0);
       return;
@@ -566,6 +576,7 @@ public class Main extends Activity {
   }
 
   protected void onDestroy() {
+    nearby.stop();
     direct.close();
     if (storage != null) storage.close();
     h.removeCallbacksAndMessages(null);

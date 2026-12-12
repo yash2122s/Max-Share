@@ -14,7 +14,7 @@ Section
  CreateShortcut "$SMPROGRAMS\MAX Share.lnk" "$INSTDIR\MAX-Share-Windows.exe"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAXShare" "DisplayName" "MAX Share"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAXShare" "UninstallString" '"$INSTDIR\Uninstall.exe"'
- WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAXShare" "DisplayVersion" "0.4.0"
+ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAXShare" "DisplayVersion" "0.5.0"
 SectionEnd
 Section "Uninstall"
  Delete "$SMPROGRAMS\MAX Share.lnk"

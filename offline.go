@@ -144,7 +144,7 @@ func (a *Engine) qrAction(ctx context.Context, cmd string, in Input) (any, error
 		}
 		if host {
 			png, e := qr.Encode(offlineCode(a.id, invite, p), qr.Medium, 480)
-			return map[string]string{"image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, e
+			return map[string]string{"code": offlineCode(a.id, invite, p), "image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, e
 		}
 		return a.pairOffline(wait, s, secret, port)
 	}

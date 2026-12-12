@@ -70,7 +70,8 @@ final class DirectLink {
    }
   });
  }
- void join(JSONObject p,String id)throws Exception{
+ void join(JSONObject p,String id)throws Exception{join(p,id,0);}
+ void join(JSONObject p,String id,int retry)throws Exception{
   WifiNetworkSpecifier spec=new WifiNetworkSpecifier.Builder().setSsid(p.getString("SSID")).setWpa2Passphrase(p.getString("Password")).build();
   int port=p.getInt("Port");
   callback=new ConnectivityManager.NetworkCallback(){
@@ -81,7 +82,16 @@ final class DirectLink {
     try{startProxy(id,network,gateway,port);}catch(IOException e){result(id,0,e.toString());}
    });}
    public void onUnavailable(){handler.post(()->result(id,0,"Wi-Fi connection declined or hotspot unavailable"));}
-   public void onLost(Network n){handler.post(()->{if(id.equals(current)){closeListener();result(id,0,"Hotspot disconnected");}});}
+   public void onLost(Network n){handler.post(()->{
+    if(!id.equals(current)||callback!=this||stopped)return;
+    clearClient();
+    if(retry>=3){result(id,0,"Hotspot disconnected. Reopen Receive to reconnect.");return;}
+    Toast.makeText(activity,"Reconnecting to MAX Share…",Toast.LENGTH_SHORT).show();
+    handler.postDelayed(()->{
+     if(stopped||!id.equals(current))return;
+     try{join(p,id,retry+1);}catch(Exception e){result(id,0,"Could not rejoin hotspot");}
+    },1500L<<retry);
+   });}
   };
   cm.requestNetwork(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).setNetworkSpecifier(spec).build(),callback,85000);
  }
