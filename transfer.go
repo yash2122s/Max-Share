@@ -1,0 +1,383 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+)
+
+type Meta struct {
+	Size     int64
+	Dir      bool
+	Modified int64
+}
+type Job struct {
+	Outgoing                            bool
+	ID, Peer, Path, Dest, State, Detail string
+	Bytes, Total                        int64
+	Speed                               float64
+	Created                             time.Time
+	cancel                              context.CancelFunc
+	running                             bool
+	sample                              time.Time
+	sampleBytes                         int64
+}
+
+func serveChunk(w http.ResponseWriter, r *http.Request, f *os.File, size int64) error {
+	offset, e := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+	if e != nil || offset < 0 || offset > size {
+		return errors.New("invalid offset")
+	}
+	n, e := strconv.ParseInt(r.URL.Query().Get("n"), 10, 64)
+	if e != nil || n < 1 || n > 16<<20 {
+		return errors.New("invalid chunk size")
+	}
+	n = min(n, size-offset)
+	w.Header().Set("Content-Length", fmt.Sprint(n))
+	_, e = io.CopyN(w, io.NewSectionReader(f, offset, n), n)
+	return e
+}
+func (a *Engine) enqueue(peer, s string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !pathOK(s) || s == "." {
+		return "", errors.New("select a file or folder")
+	}
+	active := 0
+	for _, j := range a.cfg.Jobs {
+		if j.State != "Complete" && j.State != "Failed" {
+			active++
+		}
+	}
+	if active >= 128 {
+		return "", errors.New("queue full")
+	}
+	dest, e := os.MkdirTemp(a.cfg.Inbox, "Transfer-")
+	if e != nil {
+		return "", e
+	}
+	j := &Job{ID: token(12), Peer: peer, Path: s, Dest: dest, State: "Queued", Created: time.Now()}
+	a.cfg.Jobs[j.ID] = j
+	if e = a.save(); e != nil {
+		delete(a.cfg.Jobs, j.ID)
+		os.Remove(dest)
+		return "", e
+	}
+	go a.run(j)
+	return j.ID, nil
+}
+func (a *Engine) run(j *Job) {
+	a.mu.Lock()
+	if j.running || j.State == "Paused" || j.State == "Complete" {
+		a.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j.running = true
+	j.cancel = cancel
+	a.mu.Unlock()
+	var err error
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		j.running = false
+		j.cancel = nil
+		j.Speed = 0
+		if j.State != "Paused" {
+			if err != nil {
+				j.State = "Failed"
+				j.Detail = err.Error()
+			} else {
+				j.State = "Complete"
+				j.Detail = ""
+			}
+		}
+		_ = a.save()
+	}()
+	select {
+	case a.workers <- struct{}{}:
+		defer func() { <-a.workers }()
+	case <-ctx.Done():
+		err = ctx.Err()
+		return
+	}
+	for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
+		p, ok := a.peer(j.Peer)
+		if !ok {
+			err = errors.New("device trust revoked")
+			return
+		}
+		a.mu.Lock()
+		if ctx.Err() != nil {
+			a.mu.Unlock()
+			err = ctx.Err()
+			return
+		}
+		j.sample = time.Now()
+		j.sampleBytes = 0
+		j.State = "Transferring"
+		j.Detail = ""
+		j.Bytes = 0
+		j.Total = 0
+		a.mu.Unlock()
+		err = a.fetchTree(ctx, j, p)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		var ne net.Error
+		if !errors.As(err, &ne) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return
+		}
+		a.mu.Lock()
+		if ctx.Err() != nil {
+			a.mu.Unlock()
+			return
+		}
+		j.State = "Reconnecting"
+		j.Detail = err.Error()
+		j.Speed = 0
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+func (a *Engine) control(id, cmd string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	j := a.cfg.Jobs[id]
+	if j == nil {
+		return errors.New("unknown transfer")
+	}
+	if cmd == "pause" && j.State != "Complete" {
+		j.State = "Paused"
+		if j.cancel != nil {
+			j.cancel()
+		}
+	} else if cmd == "resume" && !j.running && (j.State == "Paused" || j.State == "Failed") {
+		j.State = "Queued"
+		go a.run(j)
+	} else {
+		return errors.New("transfer is changing state")
+	}
+	return a.save()
+}
+func (a *Engine) getJSON(ctx context.Context, p Peer, route, s string, v any) error {
+	r, e := a.request(ctx, p, route, url.Values{"path": {s}}, nil)
+	if e != nil {
+		return e
+	}
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(v)
+}
+
+type task struct {
+	s, local string
+	m        Meta
+}
+
+func (a *Engine) fetchTree(ctx context.Context, j *Job, p Peer) error {
+	root, e := os.OpenRoot(j.Dest)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	// Work files live alongside the job, in a private per-job staging directory.
+	stagePath := filepath.Join(j.Dest, ".maxshare-"+j.ID)
+	if e = os.MkdirAll(stagePath, 0700); e != nil {
+		return e
+	}
+	stage, e := os.OpenRoot(stagePath)
+	if e != nil {
+		return e
+	}
+	defer stage.Close()
+	var files []task
+	var visit func(string, string, int) error
+	visit = func(s, local string, depth int) error {
+		if depth > 256 {
+			return errors.New("folder depth exceeds 256")
+		}
+		var m Meta
+		if e := a.getJSON(ctx, p, "/meta", s, &m); e != nil {
+			return e
+		}
+		if !m.Dir {
+			if m.Size < 0 {
+				return errors.New("invalid size")
+			}
+			files = append(files, task{s, local, m})
+			a.mu.Lock()
+			j.Total += m.Size
+			a.mu.Unlock()
+			return nil
+		}
+		if e := root.MkdirAll(local, 0700); e != nil {
+			return e
+		}
+		var ls []Entry
+		if e := a.getJSON(ctx, p, "/list", s, &ls); e != nil {
+			return e
+		}
+		for _, v := range ls {
+			if !pathOK(v.Name) || v.Name == "." || path.Base(v.Name) != v.Name {
+				return errors.New("invalid remote filename")
+			}
+			if e := visit(path.Join(s, v.Name), path.Join(local, v.Name), depth+1); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
+	if e = visit(j.Path, path.Base(j.Path), 0); e != nil {
+		return e
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	queue := make(chan task)
+	var first error
+	var once sync.Once
+	for i := 0; i < min(len(files), 3); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for f := range queue {
+				if e := a.fetchFile(ctx, j, p, root, stage, f); e != nil {
+					once.Do(func() { first = e; cancel() })
+					return
+				}
+			}
+		}()
+	}
+loop:
+	for _, f := range files {
+		select {
+		case queue <- f:
+		case <-ctx.Done():
+			break loop
+		}
+	}
+	close(queue)
+	wg.Wait()
+	if first != nil {
+		return first
+	}
+	if e = ctx.Err(); e != nil {
+		return e
+	}
+	stage.Close()
+	_ = os.Remove(stagePath)
+	return nil
+}
+func digest(f *os.File) (string, error) {
+	h := sha256.New()
+	_, e := io.Copy(h, f)
+	return hex.EncodeToString(h.Sum(nil)), e
+}
+func (a *Engine) fetchFile(ctx context.Context, j *Job, p Peer, root, stage *os.Root, t task) error {
+	var want string
+	if e := a.getJSON(ctx, p, "/hash", t.s, &want); e != nil {
+		return e
+	}
+	if len(want) != 64 {
+		return errors.New("invalid SHA-256")
+	}
+	if f, e := root.Open(t.local); e == nil {
+		sum, e := digest(f)
+		f.Close()
+		if e == nil && sum == want {
+			a.mu.Lock()
+			j.Bytes += t.m.Size
+			a.mu.Unlock()
+			return nil
+		}
+		return fmt.Errorf("destination exists: %s", t.local)
+	}
+	part := fingerprint([]byte(t.local + "\x00" + want))
+	f, e := stage.OpenFile(part, os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	offset, e := f.Seek(0, io.SeekEnd)
+	if e != nil {
+		return e
+	}
+	if offset > t.m.Size {
+		return errors.New("partial file exceeds source size")
+	}
+	a.mu.Lock()
+	j.Bytes += offset
+	a.mu.Unlock()
+	block := int64(4 << 20)
+	buf := make([]byte, 256<<10)
+	for offset < t.m.Size {
+		n := min(block, t.m.Size-offset)
+		start := time.Now()
+		r, e := a.request(ctx, p, "/read", url.Values{"path": {t.s}, "offset": {fmt.Sprint(offset)}, "n": {fmt.Sprint(n)}}, nil)
+		if e != nil {
+			return e
+		}
+		if r.ContentLength != n {
+			r.Body.Close()
+			return errors.New("source length changed")
+		}
+		w, e := io.CopyBuffer(f, io.LimitReader(r.Body, n), buf)
+		r.Body.Close()
+		if e != nil {
+			return e
+		}
+		if w != n {
+			return io.ErrUnexpectedEOF
+		}
+		offset += w
+		elapsed := time.Since(start).Seconds()
+		rate := float64(w) / elapsed
+		a.mu.Lock()
+		j.Bytes += w
+		j.sampleBytes += w
+		if dt := time.Since(j.sample); dt >= 150*time.Millisecond {
+			j.Speed = float64(j.sampleBytes) / dt.Seconds()
+			j.sample = time.Now()
+			j.sampleBytes = 0
+		}
+		a.mu.Unlock()
+		block = max(256<<10, min(16<<20, int64(rate*.16)))
+	}
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	if _, e = f.Seek(0, 0); e != nil {
+		return e
+	}
+	got, e := digest(f)
+	f.Close()
+	if e != nil {
+		return e
+	}
+	if got != want {
+		stage.Remove(part)
+		return errors.New("SHA-256 mismatch; retry to read the current source")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return root.Rename(filepath.Join(filepath.Base(stage.Name()), part), filepath.FromSlash(t.local))
+}

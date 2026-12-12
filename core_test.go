@@ -1,0 +1,322 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
+
+func node(t testing.TB) (*Engine, Peer) {
+	t.Helper()
+	d := t.TempDir()
+	a, e := newEngine(filepath.Join(d, "private"), filepath.Join(d, "data"), "test")
+	if e != nil {
+		t.Fatal(e)
+	}
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	a.port = l.Addr().(*net.TCPAddr).Port
+	s := http.Server{Handler: http.HandlerFunc(a.remote)}
+	go s.Serve(tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{a.cert}, MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert}))
+	t.Cleanup(func() { s.Close() })
+	return a, Peer{a.id, "test", l.Addr().String()}
+}
+func pairNodes(t testing.TB, a, b *Engine, p Peer) {
+	t.Helper()
+	a.mu.Lock()
+	a.invite = token(24)
+	a.expires = time.Now().Add(time.Minute)
+	iv := Invitation{p.Addr, p.ID, a.invite}
+	a.mu.Unlock()
+	raw, _ := json.Marshal(iv)
+	in := Input{Value: "maxshare:" + base64.RawURLEncoding.EncodeToString(raw)}
+	if _, e := b.action(context.Background(), "pair", in); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := b.action(context.Background(), "pair", in); e == nil {
+		t.Fatal("invitation replayed")
+	}
+}
+func TestMutualTrust(t *testing.T) {
+	a, p := node(t)
+	b, _ := node(t)
+	if _, e := b.request(t.Context(), p, "/list", url.Values{"path": {"."}}, nil); e == nil {
+		t.Fatal("unpaired access")
+	}
+	wrong := p
+	wrong.ID = token(32)
+	if _, e := b.request(t.Context(), wrong, "/list", nil, nil); e == nil {
+		t.Fatal("accepted wrong pin")
+	}
+	pairNodes(t, a, b, p)
+	if _, ok := a.peer(b.id); !ok {
+		t.Fatal("reverse trust")
+	}
+	_, e := a.action(t.Context(), "forget", Input{Peer: b.id})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = b.request(t.Context(), p, "/list", url.Values{"path": {"."}}, nil); e == nil {
+		t.Fatal("revoked access")
+	}
+}
+func TestPathBoundary(t *testing.T) {
+	a, p := node(t)
+	b, _ := node(t)
+	pairNodes(t, a, b, p)
+	for _, s := range []string{"../secret", "a/../b", "/etc/passwd", "C:/windows", "one\\two", "name:stream", "a//b", "file."} {
+		if _, e := b.request(t.Context(), p, "/meta", url.Values{"path": {s}}, nil); e == nil {
+			t.Fatalf("accepted %q", s)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		os.Symlink(filepath.Join(a.dir, "identity.pem"), filepath.Join(a.cfg.Share, "outside"))
+		if _, e := b.request(t.Context(), p, "/hash", url.Values{"path": {"outside"}}, nil); e == nil {
+			t.Fatal("symlink escape")
+		}
+	}
+}
+func TestLocalSession(t *testing.T) {
+	a, _ := node(t)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/api/state", bytes.NewBufferString("{}"))
+	a.admin(w, r)
+	if w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	w = httptest.NewRecorder()
+	r.Header.Set("Authorization", "Bearer "+a.session)
+	a.admin(w, r)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+}
+func TestLargeOffset(t *testing.T) {
+	a, p := node(t)
+	b, _ := node(t)
+	pairNodes(t, a, b, p)
+	f, e := os.Create(filepath.Join(a.cfg.Share, "large"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	offset := int64(5) << 30
+	if _, e = f.WriteAt([]byte("abcdef"), offset); e != nil {
+		f.Close()
+		t.Skip(e)
+	}
+	f.Close()
+	res, e := b.request(t.Context(), p, "/read", url.Values{"path": {"large"}, "offset": {fmt.Sprint(offset)}, "n": {"6"}}, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer res.Body.Close()
+	out, _ := io.ReadAll(res.Body)
+	if string(out) != "abcdef" {
+		t.Fatal("wrong offset")
+	}
+}
+func waitJob(t testing.TB, a *Engine, id string) Job {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		a.mu.Lock()
+		j := *a.cfg.Jobs[id]
+		a.mu.Unlock()
+		if j.State == "Complete" {
+			return j
+		}
+		if j.State == "Failed" {
+			t.Fatal(j.Detail)
+		}
+		time.Sleep(time.Millisecond * 5)
+	}
+	t.Fatal("transfer timeout")
+	return Job{}
+}
+func TestFolderAndReverseSend(t *testing.T) {
+	a, p := node(t)
+	b, _ := node(t)
+	pairNodes(t, a, b, p)
+	d := filepath.Join(a.cfg.Share, "photos")
+	os.MkdirAll(filepath.Join(d, "empty"), 0700)
+	for _, name := range []string{"cat.jpg", "zero", "தமிழ்.txt"} {
+		if e := os.WriteFile(filepath.Join(d, name), []byte(name), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	os.WriteFile(filepath.Join(d, "zero"), nil, 0600)
+	id, e := a.action(t.Context(), "send", Input{Peer: b.id, Path: "photos"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	j := waitJob(t, b, id.(string))
+	for _, s := range []string{"cat.jpg", "zero", "தமிழ்.txt", "empty"} {
+		if _, e := os.Stat(filepath.Join(j.Dest, "photos", s)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if got, _ := os.ReadFile(filepath.Join(j.Dest, "photos", "cat.jpg")); string(got) != "cat.jpg" {
+		t.Fatal("wrong bytes")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a.mu.Lock()
+		done := a.cfg.Outgoing[id.(string)].State == "Complete"
+		a.mu.Unlock()
+		if done {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("sender history stale")
+}
+func TestResumeAndCorruption(t *testing.T) {
+	a, p := node(t)
+	b, _ := node(t)
+	pairNodes(t, a, b, p)
+	data := bytes.Repeat([]byte("maxshare"), 1<<20)
+	os.WriteFile(filepath.Join(a.cfg.Share, "movie"), data, 0600)
+	for _, corrupt := range []bool{false, true} {
+		dest := t.TempDir()
+		j := &Job{ID: token(8), Peer: p.ID, Path: "movie", Dest: dest, State: "Paused"}
+		stage := filepath.Join(dest, ".maxshare-"+j.ID)
+		os.Mkdir(stage, 0700)
+		sum := fmt.Sprintf("%x", sha256.Sum256(data))
+		partial := append([]byte(nil), data[:len(data)/2]...)
+		if corrupt {
+			partial[0] ^= 1
+		}
+		os.WriteFile(filepath.Join(stage, fingerprint([]byte("movie\x00"+sum))), partial, 0600)
+		b.mu.Lock()
+		b.cfg.Jobs[j.ID] = j
+		b.mu.Unlock()
+		if e := b.control(j.ID, "resume"); e != nil {
+			t.Fatal(e)
+		}
+		if corrupt {
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				b.mu.Lock()
+				state := j.State
+				b.mu.Unlock()
+				if state == "Failed" {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("corruption accepted")
+				}
+				time.Sleep(time.Millisecond * 5)
+			}
+			if _, e := os.Stat(filepath.Join(dest, "movie")); !os.IsNotExist(e) {
+				t.Fatal("published corrupt file")
+			}
+			if e := b.control(j.ID, "resume"); e != nil {
+				t.Fatal(e)
+			}
+		}
+		waitJob(t, b, j.ID)
+		got, _ := os.ReadFile(filepath.Join(dest, "movie"))
+		if !bytes.Equal(data, got) {
+			t.Fatal("final bytes differ")
+		}
+	}
+}
+func TestTransferMeasurement(t *testing.T) {
+	a, p := node(t)
+	b, _ := node(t)
+	pairNodes(t, a, b, p)
+	const size = 128 << 20
+	f, e := os.Create(filepath.Join(a.cfg.Share, "fixture"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, e = io.CopyN(f, zeros{}, size)
+	f.Close()
+	if e != nil {
+		t.Fatal(e)
+	}
+	start := time.Now()
+	id, e := b.enqueue(p.ID, "fixture")
+	if e != nil {
+		t.Fatal(e)
+	}
+	waitJob(t, b, id)
+	duration := time.Since(start)
+	mb := size / duration.Seconds() / 1e6
+	t.Logf("128 MiB loopback TLS transfer including source hash, destination sync and SHA-256 verification: %.3f s, %.2f MB/s, %.2f Mbps", duration.Seconds(), mb, mb*8)
+	for _, cmd := range []string{"network", "storage"} {
+		v, e := b.action(t.Context(), cmd, Input{Peer: p.ID})
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Logf("64 MiB %s: %.2f MB/s", cmd, v)
+	}
+}
+
+func TestReconnectAndPause(t *testing.T) {
+	a, p := node(t)
+	b, _ := node(t)
+	pairNodes(t, a, b, p)
+	if e := os.WriteFile(filepath.Join(a.cfg.Share, "record"), []byte("verified"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	offline := p
+	offline.Addr = l.Addr().String()
+	l.Close()
+	b.mu.Lock()
+	b.cfg.Peers[p.ID] = offline
+	b.mu.Unlock()
+	id, e := b.enqueue(p.ID, "record")
+	if e != nil {
+		t.Fatal(e)
+	}
+	await := func(state string, stopped bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			b.mu.Lock()
+			j := b.cfg.Jobs[id]
+			ok := j.State == state && (!stopped || !j.running)
+			b.mu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(time.Millisecond * 10)
+		}
+		t.Fatal("never reached " + state)
+	}
+	await("Reconnecting", false)
+	if e = b.control(id, "pause"); e != nil {
+		t.Fatal(e)
+	}
+	await("Paused", true)
+	if e = b.control(id, "resume"); e != nil {
+		t.Fatal(e)
+	}
+	await("Reconnecting", false)
+	b.verifyAddress(offline, p.Addr)
+	j := waitJob(t, b, id)
+	if j.Bytes != 8 {
+		t.Fatal(j.Bytes)
+	}
+}
