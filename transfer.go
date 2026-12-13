@@ -167,6 +167,7 @@ func (a *Engine) run(j *Job) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	j.running = true
+	defer a.busy()()
 	j.cancel = cancel
 	a.mu.Unlock()
 	var err error

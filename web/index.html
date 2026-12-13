@@ -209,6 +209,7 @@
     <!-- TRANSFERS -->
     <section id="transfers" class="card" hidden>
       <h2>Transfers</h2>
+      <p id="liveRadio" hidden></p>
       <p class="muted">Live progress and completed transfer history.</p>
       <button id="endDirect" hidden>Disconnect hotspot</button>
       <div id="jobs"></div>
@@ -283,6 +284,18 @@
           <button id="network" class="ghost">Network speed</button>
         </div>
         <output id="bench"></output>
+        <h3>Find the bottleneck</h3>
+        <p id="testRadio" hidden></p>
+        <p>Download generated data from the selected peer in six streams. Only the TCP test payload is unencrypted. Keep both apps open and pause other transfers.</p>
+        <div class="row">
+          <select id="sampleSize" aria-label="Data per test">
+            <option value="96">96 MiB per stage</option>
+            <option value="1536">1.5 GiB per stage</option>
+          </select>
+          <button id="layers" class="primary">Run four tests</button>
+        </div>
+        <p>Allow the selected size in free receive storage. Each disk test removes its temporary file when finished. Limit of 3 minutes per stage.</p>
+        <div id="layerResults" aria-live="polite"></div>
         <h4>Background service</h4>
         <button id="quit" class="ghost">Stop MAX Share</button>
       </details>

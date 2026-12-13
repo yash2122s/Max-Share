@@ -601,7 +601,10 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		a.mu.Unlock()
 		go a.follow(j)
 		return id, e
+	case "layer":
+		return a.measureLayer(ctx, p, in.Action, in.TotalBytes)
 	case "network":
+		defer a.busy()()
 		start := time.Now()
 		r, e := a.request(ctx, p, "/bench", url.Values{}, nil)
 		if e != nil {

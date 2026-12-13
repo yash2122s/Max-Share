@@ -15,6 +15,26 @@ public class Hub extends Service {
   java.lang.Process engine;
   WifiManager.MulticastLock multicast;
   PowerManager.WakeLock wake;
+  WifiManager.WifiLock transferLock;
+  FileObserver activityObserver;
+  static volatile String lockState = "idle";
+
+  void updateLock() {
+    try {
+      boolean active = engine != null && engine.isAlive()
+          && new File(getFilesDir(), "wifi-active").exists();
+      if (active && transferLock == null) {
+        transferLock = getSystemService(WifiManager.class).createWifiLock(
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "MAXShare:transfer");
+        transferLock.setReferenceCounted(false);
+      }
+      if (active && !transferLock.isHeld()) transferLock.acquire();
+      if (!active && transferLock != null && transferLock.isHeld()) transferLock.release();
+      lockState = active ? "low latency requested" : "idle";
+    } catch (RuntimeException unavailable) {
+      lockState = "unavailable";
+    }
+  }
   final Handler handler = new Handler(Looper.getMainLooper());
 
   File sessionFile() {
@@ -71,6 +91,7 @@ public class Hub extends Service {
             }
             if (session.isEmpty() && sessionFile().exists())
               session = new String(Files.readAllBytes(sessionFile().toPath()), "UTF-8");
+            updateLock();
             addresses();
             handler.postDelayed(this, session.isEmpty() ? 150 : 5000);
           } catch (Exception e) {
@@ -111,6 +132,13 @@ public class Hub extends Service {
               .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MAXShare:server");
       wake.acquire();
       File log = new File(getFilesDir(), "engine.log");
+      Files.deleteIfExists(new File(getFilesDir(), "wifi-active").toPath());
+      activityObserver = new FileObserver(getFilesDir(), FileObserver.CREATE | FileObserver.DELETE) {
+        public void onEvent(int event, String path) {
+          if ("wifi-active".equals(path)) handler.post(Hub.this::updateLock);
+        }
+      };
+      activityObserver.startWatching();
       engine =
           new ProcessBuilder(
                   new File(getApplicationInfo().nativeLibraryDir, "libmaxshare.so").toString(),
@@ -137,6 +165,7 @@ public class Hub extends Service {
   }
 
   public void onDestroy() {
+    if (activityObserver != null) activityObserver.stopWatching();
     handler.removeCallbacks(monitor);
     if (engine != null) {
       engine.destroy();
@@ -147,6 +176,7 @@ public class Hub extends Service {
       }
       engine = null;
     }
+    updateLock();
     if (multicast != null && multicast.isHeld()) multicast.release();
     if (wake != null && wake.isHeld()) wake.release();
     session = "";

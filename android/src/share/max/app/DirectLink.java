@@ -5,6 +5,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.net.*;
 import android.net.wifi.WifiNetworkSpecifier;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.p2p.*;
 import android.os.*;
 import android.widget.Toast;
@@ -24,7 +25,53 @@ final class DirectLink {
  WifiP2pManager.Channel channel;
  ConnectivityManager.NetworkCallback callback;
  ServerSocket listener;
- boolean ownsGroup,stopped;
+ volatile boolean ownsGroup;
+ volatile Network clientNetwork;
+ volatile int groupMHz;
+ boolean stopped;
+
+ String radio() {
+  try {
+   Network active=cm.getActiveNetwork(), client=clientNetwork;
+   NetworkCapabilities main=cm.getNetworkCapabilities(active);
+   boolean owner=ownsGroup, direct=owner||client!=null;
+   String label=owner?"Direct host":client!=null?"Hotspot client":"Default network";
+   NetworkCapabilities caps=client!=null?cm.getNetworkCapabilities(client):main;
+   WifiInfo info=!owner&&caps!=null&&caps.getTransportInfo() instanceof WifiInfo
+       ?(WifiInfo)caps.getTransportInfo():null;
+   int mhz=owner?groupMHz:info==null?0:info.getFrequency();
+   if(!direct&&(main==null||!main.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)))
+     return "Default Wi-Fi unavailable";
+   String text=label+" · "+(mhz>0?mhz+" MHz":"frequency unavailable");
+   text+=" · "+(info!=null&&info.getLinkSpeed()>0?info.getLinkSpeed()+" Mbps link":"link rate unavailable");
+   text+=" · "+(info!=null&&info.getRssi()>-127&&info.getRssi()<0?info.getRssi()+" dBm":"RSSI unavailable");
+   if(direct&&main!=null&&main.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&!active.equals(client))
+     text+=" · Another Wi-Fi connection may share airtime. For a comparison, disconnect the router and retry.";
+   return text;
+  } catch(RuntimeException e){return "Wi-Fi details unavailable";}
+ }
+
+ void checkGroup(String id,int tries){
+  if(!id.equals(current)||stopped||!ownsGroup)return;
+  try{
+   wifi.requestGroupInfo(channel,g->{
+    if(!id.equals(current)||stopped||!ownsGroup)return;
+    if(g==null||!g.isGroupOwner()||g.getFrequency()<=0){
+     if(tries>0)handler.postDelayed(()->checkGroup(id,tries-1),300);
+     else failGroup(id,"Cannot confirm 5 GHz. Retry or use LAN.");
+     return;
+    }
+    groupMHz=g.getFrequency();
+    if(groupMHz<5000||groupMHz>=5925){failGroup(id,"5 GHz unavailable. Retry or use LAN.");return;}
+    result(id,0,"");
+   });
+  }catch(RuntimeException e){failGroup(id,"Cannot verify hotspot frequency. Check Nearby Wi-Fi permission.");}
+ }
+ void failGroup(String id,String message){
+  result(id,0,message);
+  ownsGroup=false;groupMHz=0;
+  try{wifi.removeGroup(channel,null);}catch(RuntimeException ignored){}
+ }
  String current="";
  JSONObject waiting;
  DirectLink(Main a){activity=a;cm=a.getSystemService(ConnectivityManager.class);wifi=a.getSystemService(WifiP2pManager.class);handler.post(poll);}
@@ -57,16 +104,9 @@ final class DirectLink {
   if(wifi==null)throw new IOException("Wi-Fi Direct unavailable");channel=wifi.initialize(activity,activity.getMainLooper(),()->result(id,0,"Wi-Fi Direct channel closed"));
   WifiP2pConfig cfg=new WifiP2pConfig.Builder().setNetworkName(p.getString("SSID")).setPassphrase(p.getString("Password")).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).build();
   wifi.createGroup(channel,cfg,new WifiP2pManager.ActionListener(){
-   public void onSuccess(){if(id.equals(current)){ownsGroup=true;result(id,0,"");}}
+   public void onSuccess(){if(id.equals(current)&&!stopped){ownsGroup=true;groupMHz=0;checkGroup(id,20);}}
    public void onFailure(int reason){
-    if(!id.equals(current)||stopped)return;
-    try{
-     WifiP2pConfig fallback=new WifiP2pConfig.Builder().setNetworkName(p.getString("SSID")).setPassphrase(p.getString("Password")).build();
-     wifi.createGroup(channel,fallback,new WifiP2pManager.ActionListener(){
-      public void onSuccess(){if(id.equals(current)){ownsGroup=true;result(id,0,"");}}
-      public void onFailure(int code){result(id,0,"Hotspot unavailable ("+code+"). Stop other hotspots or use LAN.");}
-     });
-    }catch(Exception e){result(id,0,"Hotspot unavailable. Try LAN.");}
+    result(id,0,"5 GHz unavailable ("+reason+"). Disconnect router Wi-Fi or use LAN.");
    }
   });
  }
@@ -104,11 +144,12 @@ final class DirectLink {
     new Thread(()->pump(local,remote)).start();pump(remote,local);
    }catch(IOException ignored){}finally{slots.release();}}).start();
   }catch(IOException e){break;}}},"MAX-hotspot-tunnel").start();
+  clientNetwork=network;
   result(id,server.getLocalPort(),"");
  }
  static void pump(Socket from,Socket to){try{byte[] buf=new byte[65536];InputStream in=from.getInputStream();OutputStream out=to.getOutputStream();int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);to.shutdownOutput();}catch(IOException e){try{to.close();}catch(IOException ignored){}}}
  void closeListener(){if(listener!=null){try{listener.close();}catch(IOException ignored){}listener=null;}}
- void clearClient(){closeListener();if(callback!=null){try{cm.unregisterNetworkCallback(callback);}catch(Exception ignored){}callback=null;}}
+ void clearClient(){clientNetwork=null;closeListener();if(callback!=null){try{cm.unregisterNetworkCallback(callback);}catch(Exception ignored){}callback=null;}}
  void disconnect(){current="";waiting=null;clearClient();if(ownsGroup&&channel!=null)wifi.removeGroup(channel,null);ownsGroup=false;}
  void close(){stopped=true;handler.removeCallbacks(poll);disconnect();}
 }

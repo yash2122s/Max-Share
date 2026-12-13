@@ -1,1 +1,3 @@
-Restored fixed six-worker parallel transfers with 16 MiB ranges and inline 1 MiB writes. Removed adaptive worker changes and the extra write queue. Retains Bluetooth setup, offline QR, reconnect, partial resume, diagnostics and SHA-256 checks. Update both devices. Wireless throughput depends on the link and storage.
+Update both devices. Under Settings → Advanced & Diagnostics, select a peer and run four download tests. Six streams measure TCP, TLS, synced receive storage and SHA-256 verification. Only generated TCP test bytes travel in plaintext. File transfers retain TLS, SHA-256 and six workers.
+
+Android now requests low-latency Wi-Fi during transfers. The MAX Share Direct host checks for 5 GHz and reports a failure if Android cannot confirm the band. LAN remains available. Transfers and Settings display radio details where Android exposes them. Keep both apps visible and screens on for comparisons. Hardware throughput is unverified.

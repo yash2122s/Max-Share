@@ -45,6 +45,12 @@ type Config struct {
 	SetupDone          bool
 }
 type Engine struct {
+	measuring sync.Mutex
+	radio     struct {
+		sync.Mutex
+		count   int
+		pending *time.Timer
+	}
 	direct                   *directSession
 	probing                  map[string]bool
 	mu                       sync.Mutex
@@ -310,6 +316,13 @@ func (a *Engine) remote(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "unpaired device", 403)
 		return
+	}
+	if r.URL.Path == "/layer" {
+		a.serveLayer(w, r)
+		return
+	}
+	if r.URL.Path == "/read" || r.URL.Path == "/hash" || r.URL.Path == "/bench" {
+		defer a.busy()()
 	}
 	if strings.HasPrefix(r.URL.Path, "/direct/") {
 		a.directRemote(w, r, p)

@@ -115,6 +115,11 @@ public class Main extends Activity {
           }
 
           @JavascriptInterface
+          public String radio() {
+            return direct.radio()+" · Wi-Fi lock "+Hub.lockState;
+          }
+
+          @JavascriptInterface
           public String status() {
             return nativeStatusJson();
           }

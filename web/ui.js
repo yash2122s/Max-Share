@@ -912,6 +912,13 @@ function options(sel, values) {
 
 async function refresh() {
   state = await api('state');
+  if (native && typeof native.radio === 'function') {
+    const info = native.radio();
+    for (const id of ['liveRadio','testRadio']) {
+      $(id).hidden = false;
+      $(id).textContent = info;
+    }
+  }
   $('homeDeviceName').textContent = state.name || 'MAX Share';
   const netReady = state.ips && state.ips.length > 0;
   $('homeNetStatus').textContent = netReady ? 'Wi-Fi / Network Ready' : 'Waiting for Wi-Fi connection';
@@ -1080,3 +1087,38 @@ async function poll() {
   setTimeout(poll, 1500);
 }
 poll();
+
+let layerRun;
+$('layers').onclick = run(async () => {
+  if (layerRun) return layerRun.abort();
+  const Peer = $('benchPeer').value;
+  if (!Peer) throw Error('Pair a device first');
+  const TotalBytes = Number($('sampleSize').value) * 1048576;
+  const output = $('layerResults');
+  output.replaceChildren();
+  const ctrl = layerRun = new AbortController();
+  $('layers').textContent = 'Stop tests';
+  const controls = ['sampleSize','benchPeer','storage','network'];
+  controls.forEach(id => $(id).disabled = true);
+  try {
+    for (const [Action,label] of [['raw','TCP memory'],['tls','TLS memory'],['disk','TLS + write + sync'],['hash','TLS + disk + SHA-256 verification']]) {
+      const row = document.createElement('p');
+      output.append(row);
+      const start = Date.now();
+      const tick = () => row.textContent = label + ' · ' + Math.floor((Date.now()-start)/1000) + ' s elapsed';
+      tick();
+      const clock = setInterval(tick,1000);
+      try {
+        const speed = await api('layer',{Peer,Action,TotalBytes},ctrl.signal);
+        row.textContent = label + ' · ' + speed.toFixed(2) + ' MB/s · ' + (speed*8).toFixed(1) + ' Mbps';
+      } catch (e) {
+        row.textContent = label + ' · ' + (ctrl.signal.aborted ? 'Stopped' : e.message);
+        break;
+      } finally { clearInterval(clock); }
+    }
+  } finally {
+    controls.forEach(id => $(id).disabled = false);
+    $('layers').textContent = 'Run four tests';
+    layerRun = null;
+  }
+});
