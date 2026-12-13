@@ -53,6 +53,12 @@
       <button data-tab="settings">Settings</button>
     </nav>
 
+    <div class="card" id="wifiTip" hidden>
+      <strong>Another Wi-Fi network is connected</strong>
+      <p>For a dedicated link, disconnect from the router on both phones. Keep Wi-Fi on. You can also continue with both networks.</p>
+      <button id="openNetwork">Wi-Fi settings</button>
+      <button id="keepNetwork">Continue</button>
+    </div>
     <!-- HOME -->
     <section id="home" class="card">
       <div class="home-hero">
@@ -105,7 +111,9 @@
         <p id="sendHint">Tap Receive on the other phone or PC, then scan its MAX Share QR. No router needed.</p>
         <button id="findNearby" hidden class="primary">Find nearby phones</button>
         <div id="btNote" role="status"></div><div id="btList" class="list"></div>
-        <button id="sendScanQR" class="primary">Scan receiver QR</button>
+        <button id="sendScanQR" class="primary">Scan QR</button>
+        <button id="sendHost" class="ghost" hidden>Show my QR instead</button>
+        <p id="joinError" role="alert" hidden></p>
         <div id="pcQR"></div>
         <details><summary>Use existing Wi-Fi or Ethernet</summary>
           <button id="sendRescan">Refresh</button>
@@ -187,7 +195,7 @@
         <button id="restartQR" hidden>New hotspot QR</button>
       </div>
       <div id="recvStep1" hidden>
-        <p>Checking permissions and receive storage space…</p>
+        <p id="receiveCheck">Checking permissions and receive storage space…</p>
         <div id="recvPermList" class="checklist"></div>
         <div class="bar">
           <button id="recvStartBtn" class="primary">Start hotspot</button>
@@ -201,6 +209,7 @@
         <p id="btHostNote" role="status"></p>
         <div id="recvQR"></div>
         <p id="recvInstructions" class="muted"></p>
+        <button id="sendBackFiles" class="primary" hidden>Send files</button>
         <p id="recvFreeSpace" class="muted"></p>
 
       </div>
@@ -211,7 +220,10 @@
       <h2>Transfers</h2>
       <p id="liveRadio" hidden></p>
       <p class="muted">Live progress and completed transfer history.</p>
-      <button id="endDirect" hidden>Disconnect hotspot</button>
+      <div class="bar">
+        <button id="sendMore" class="primary" hidden>Send files</button>
+        <button id="endDirect" hidden>Disconnect hotspot</button>
+      </div>
       <div id="jobs"></div>
     </section>
 

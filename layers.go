@@ -140,7 +140,7 @@ func (a *Engine) measureLayer(ctx context.Context, p Peer, stage string, size in
 		defer os.Remove(f.Name())
 		defer f.Close()
 	}
-	dial := tls.Dialer{Config: a.client(p.ID).Transport.(*http.Transport).TLSClientConfig.Clone()}
+	cfg := a.client(p.ID).Transport.(*http.Transport).TLSClientConfig.Clone()
 	var conns [streams]*tls.Conn
 	var digests [streams][32]byte
 	n := total / streams
@@ -166,11 +166,15 @@ func (a *Engine) measureLayer(ctx context.Context, p Peer, stage string, size in
 		}
 	}()
 	err := parallel(func(i int) error {
-		s, err := dial.DialContext(ctx, "tcp", p.Addr)
+		s, err := a.peerDial(p.ID)(ctx, "tcp", p.Addr)
 		if err != nil {
 			return err
 		}
-		c := s.(*tls.Conn)
+		c := tls.Client(s, cfg)
+		if err := c.HandshakeContext(ctx); err != nil {
+			s.Close()
+			return err
+		}
 		conns[i] = c
 		context.AfterFunc(ctx, func() { c.NetConn().Close() })
 		deadline, _ := ctx.Deadline()

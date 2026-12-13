@@ -15,8 +15,8 @@ import java.nio.file.*;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 
-/** Activity-owned approval flow; the transfer engine only sees a loopback tunnel
- * whose upstream socket belongs to the Network Android returned for this SSID. */
+/** Activity-owned approval flow; the engine binds to the approved Network.
+ * A loopback bridge is available if native socket binding fails. */
 final class DirectLink {
  final Main activity;
  final Handler handler=new Handler(Looper.getMainLooper());
@@ -27,6 +27,7 @@ final class DirectLink {
  ServerSocket listener;
  volatile boolean ownsGroup;
  volatile Network clientNetwork;
+ InetAddress clientGateway;
  volatile int groupMHz;
  boolean stopped;
 
@@ -45,7 +46,7 @@ final class DirectLink {
    String text=label+" · "+(mhz>0?mhz+" MHz":"frequency unavailable");
    text+=" · "+(info!=null&&info.getLinkSpeed()>0?info.getLinkSpeed()+" Mbps link":"link rate unavailable");
    text+=" · "+(info!=null&&info.getRssi()>-127&&info.getRssi()<0?info.getRssi()+" dBm":"RSSI unavailable");
-   if(direct&&main!=null&&main.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&!active.equals(client))
+   if(direct&&main!=null&&main.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&main.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&!active.equals(client))
      text+=" · Another Wi-Fi connection may share airtime. For a comparison, disconnect the router and retry.";
    return text;
   } catch(RuntimeException e){return "Wi-Fi details unavailable";}
@@ -87,6 +88,8 @@ final class DirectLink {
  void result(String id,int proxy,String error){if(!id.equals(current)||stopped)return;try{
   File file=new File(activity.getFilesDir(),"hotspot-result");File tmp=new File(activity.getFilesDir(),"hotspot-result.tmp");
   JSONObject obj=new JSONObject().put("Nonce",id).put("Proxy",proxy).put("Error",error);
+  if(proxy>0&&clientNetwork!=null&&clientGateway!=null)
+   obj.put("Handle",clientNetwork.getNetworkHandle()).put("Gateway",clientGateway.getHostAddress());
   Files.write(tmp.toPath(),obj.toString().getBytes("UTF-8"));Files.move(tmp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING);
   if(!error.isEmpty())Toast.makeText(activity,error,Toast.LENGTH_LONG).show();
  }catch(Exception ignored){}}
@@ -116,7 +119,7 @@ final class DirectLink {
   int port=p.getInt("Port");
   callback=new ConnectivityManager.NetworkCallback(){
    public void onLinkPropertiesChanged(Network network,LinkProperties links){handler.post(()->{
-    if(!id.equals(current)||listener!=null||stopped)return;InetAddress gateway=links.getDhcpServerAddress();
+    if(!id.equals(current)||callback!=this||listener!=null||stopped)return;InetAddress gateway=links.getDhcpServerAddress();
     if(gateway==null)for(RouteInfo route:links.getRoutes())if(route.hasGateway()&&route.getGateway() instanceof Inet4Address){gateway=route.getGateway();break;}
     if(gateway==null)return;
     try{startProxy(id,network,gateway,port);}catch(IOException e){result(id,0,e.toString());}
@@ -144,12 +147,12 @@ final class DirectLink {
     new Thread(()->pump(local,remote)).start();pump(remote,local);
    }catch(IOException ignored){}finally{slots.release();}}).start();
   }catch(IOException e){break;}}},"MAX-hotspot-tunnel").start();
-  clientNetwork=network;
+  clientGateway=gateway;clientNetwork=network;
   result(id,server.getLocalPort(),"");
  }
  static void pump(Socket from,Socket to){try{byte[] buf=new byte[65536];InputStream in=from.getInputStream();OutputStream out=to.getOutputStream();int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);to.shutdownOutput();}catch(IOException e){try{to.close();}catch(IOException ignored){}}}
  void closeListener(){if(listener!=null){try{listener.close();}catch(IOException ignored){}listener=null;}}
- void clearClient(){clientNetwork=null;closeListener();if(callback!=null){try{cm.unregisterNetworkCallback(callback);}catch(Exception ignored){}callback=null;}}
+ void clearClient(){clientNetwork=null;clientGateway=null;closeListener();if(callback!=null){try{cm.unregisterNetworkCallback(callback);}catch(Exception ignored){}callback=null;}}
  void disconnect(){current="";waiting=null;clearClient();if(ownsGroup&&channel!=null)wifi.removeGroup(channel,null);ownsGroup=false;}
  void close(){stopped=true;handler.removeCallbacks(poll);disconnect();}
 }

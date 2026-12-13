@@ -170,7 +170,7 @@ func (a *Engine) client(id string) *http.Client {
 		return c
 	}
 	// The pairing invitation carries the exact certificate digest. Both peers pin it.
-	tr := &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 16, WriteBufferSize: 1 << 20, ReadBufferSize: 1 << 20, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 8 * time.Second, DialContext: (&net.Dialer{Timeout: 8 * time.Second}).DialContext, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{a.cert}, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error {
+	tr := &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 16, WriteBufferSize: 1 << 20, ReadBufferSize: 1 << 20, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 8 * time.Second, DialContext: a.peerDial(id), TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{a.cert}, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error {
 		if len(cs.PeerCertificates) != 1 || fingerprint(cs.PeerCertificates[0].Raw) != id {
 			return errors.New("device certificate mismatch")
 		}

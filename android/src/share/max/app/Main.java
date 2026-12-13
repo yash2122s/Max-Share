@@ -150,6 +150,10 @@ public class Main extends Activity {
               || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                   == PackageManager.PERMISSION_GRANTED;
       JSONObject st = storage.getStorageStatus();
+      android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+      android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+      st.put("router", caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+          && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET));
       st.put("latency", getSharedPreferences("radio", MODE_PRIVATE).getBoolean("latency", false));
       st.put("wifiEnabled", wifi != null && wifi.isWifiEnabled());
       st.put("nearbyGranted", checkSelfPermission(nearbyPerm) == PackageManager.PERMISSION_GRANTED);

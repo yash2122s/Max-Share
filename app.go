@@ -274,9 +274,21 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 				pending = append(pending, *pt)
 			}
 		}
+		active := a.sessionPeerLocked()
+		route := ""
+		if active != "" {
+			route = "Direct host"
+			if !a.direct.Plan.Host {
+				route = "Android tunnel"
+				if a.direct.native {
+					route = "Native hotspot socket"
+				}
+			}
+		}
 		sort.Slice(pending, func(i, k int) bool { return pending[i].Created.After(pending[k].Created) })
 		return map[string]any{
 			"name":       a.cfg.Name,
+			"activePeer": active, "activeRoute": route,
 			"peers":      peers,
 			"jobs":       jobs,
 			"seen":       seen,

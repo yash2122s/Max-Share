@@ -27,6 +27,8 @@ type directPlan struct {
 	Port                  int
 }
 type directSession struct {
+	route               hotspotRoute
+	native              bool
 	QR, Ready           bool
 	Invitation          string
 	Proxy               int
@@ -144,7 +146,7 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 		}
 		var v struct {
 			Nonce, Error string
-			Proxy        int
+			hotspotRoute
 		}
 		if json.Unmarshal(b, &v) != nil || v.Nonce != s.Plan.Nonce {
 			continue
@@ -154,6 +156,10 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 			return
 		}
 		a.mu.Lock()
+		if s.route != v.hotspotRoute {
+			s.route = v.hotspotRoute
+			s.native = false
+		}
 		if s.QR {
 			rejoin := !s.Plan.Host && s.Addr != "" && v.Proxy > 0 && s.Proxy != v.Proxy
 			s.Ready = s.Plan.Host || v.Proxy > 0
