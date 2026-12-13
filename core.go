@@ -37,14 +37,19 @@ type PendingTransfer struct {
 	Created                                 time.Time
 }
 type Config struct {
-	Outgoing           map[string]*Job
-	Name, Share, Inbox string
-	Peers              map[string]Peer
-	Jobs               map[string]*Job
-	AutoAccept         bool
-	SetupDone          bool
+	Writeback, Preallocate bool
+	Scores                 map[string]Calibration
+	Grants                 map[string]*Grant
+	Outgoing               map[string]*Job
+	Name, Share, Inbox     string
+	Peers                  map[string]Peer
+	Jobs                   map[string]*Job
+	AutoAccept             bool
+	SetupDone              bool
 }
 type Engine struct {
+	info      Link
+	timing    map[string]timing
 	measuring sync.Mutex
 	radio     struct {
 		sync.Mutex
@@ -152,6 +157,19 @@ func newEngine(dir, base, name string) (*Engine, error) {
 		}
 		if e = a.save(); e != nil {
 			return nil, e
+		}
+	}
+	a.timing = map[string]timing{}
+	if a.cfg.Scores == nil {
+		a.cfg.Scores = map[string]Calibration{}
+	}
+	if a.cfg.Grants != nil {
+		a.grants = a.cfg.Grants
+	}
+	a.cfg.Grants = a.grants
+	for k, g := range a.grants {
+		if time.Now().After(g.Until) {
+			delete(a.grants, k)
 		}
 	}
 	return a, nil
@@ -316,6 +334,16 @@ func (a *Engine) remote(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "unpaired device", 403)
 		return
+	}
+	if r.URL.Path == "/link" {
+		a.exchange(w, r, id)
+		return
+	}
+	if r.URL.Path == "/read" {
+		c := &counter{ResponseWriter: w, a: a, id: id}
+		c.socket, _ = r.Context().Value(socketKey{}).(*measuredSocket)
+		defer c.publish()
+		w = c
 	}
 	if r.URL.Path == "/layer" {
 		a.serveLayer(w, r)

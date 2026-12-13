@@ -27,6 +27,7 @@ type directPlan struct {
 	Port                  int
 }
 type directSession struct {
+	swapped             bool
 	route               hotspotRoute
 	native              bool
 	QR, Ready           bool
@@ -161,7 +162,7 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 			s.native = false
 		}
 		if s.QR {
-			rejoin := !s.Plan.Host && s.Addr != "" && v.Proxy > 0 && s.Proxy != v.Proxy
+			rejoin := !s.Plan.Host && (s.Addr != "" || s.swapped) && v.Proxy > 0 && s.Proxy != v.Proxy
 			s.Ready = s.Plan.Host || v.Proxy > 0
 			if rejoin {
 				p := Peer{ID: s.Peer, Addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(v.Proxy))}
@@ -215,6 +216,20 @@ func (a *Engine) configure(ctx context.Context, s *directSession) {
 }
 func (a *Engine) directRemote(w http.ResponseWriter, r *http.Request, p Peer) {
 	switch r.URL.Path {
+	case "/direct/reverse":
+		var plan directPlan
+		if r.Method != "POST" || decode(r, &plan) != nil {
+			http.Error(w, "invalid switch", 400)
+			return
+		}
+		a.mu.Lock()
+		err := a.reverseLocked(p.ID, plan)
+		a.mu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		reply(w, a.port)
 	case "/direct/rejoin":
 		var v struct{ Port int }
 		if r.Method != "POST" || decode(r, &v) != nil || v.Port < 1 || v.Port > 65535 {

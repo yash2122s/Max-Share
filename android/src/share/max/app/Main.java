@@ -115,6 +115,9 @@ public class Main extends Activity {
           }
 
           @JavascriptInterface
+          public String capabilities(){return direct.capabilities();}
+
+          @JavascriptInterface
           public String radio() {
             return direct.radio()+" · Wi-Fi lock "+Hub.lockState;
           }
@@ -154,6 +157,7 @@ public class Main extends Activity {
       android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
       st.put("router", caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
           && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET));
+      st.put("strict",getSharedPreferences("radio",0).getBoolean("strict",true));
       st.put("latency", getSharedPreferences("radio", MODE_PRIVATE).getBoolean("latency", false));
       st.put("wifiEnabled", wifi != null && wifi.isWifiEnabled());
       st.put("nearbyGranted", checkSelfPermission(nearbyPerm) == PackageManager.PERMISSION_GRANTED);
@@ -174,6 +178,9 @@ public class Main extends Activity {
 
   void perform(String s) {
     try {
+      if(s.equals("strict-on")||s.equals("strict-off")){
+       getSharedPreferences("radio",0).edit().putBoolean("strict",s.equals("strict-on")).apply();return;
+      }
       if (s.equals("latency-on") || s.equals("latency-off")) {
         getSharedPreferences("radio", MODE_PRIVATE).edit()
             .putBoolean("latency", s.equals("latency-on")).apply();

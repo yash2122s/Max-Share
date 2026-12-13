@@ -29,6 +29,14 @@ final class DirectLink {
  volatile Network clientNetwork;
  InetAddress clientGateway;
  volatile int groupMHz;
+ volatile boolean strict;
+ String speed(int n){return n>0?Integer.toString(n):"unavailable (API)";}
+ String capabilities(){
+  try{
+   android.net.wifi.WifiManager wm=activity.getSystemService(android.net.wifi.WifiManager.class);
+   return new JSONObject().put("Model",Build.MODEL).put("Five",wm.is5GHzBandSupported()).put("Six",wm.is6GHzBandSupported()).put("AX",wm.isWifiStandardSupported(android.net.wifi.ScanResult.WIFI_STANDARD_11AX)).toString();
+  }catch(Exception e){return "{}";}
+ }
  boolean stopped;
 
  String radio() {
@@ -43,9 +51,21 @@ final class DirectLink {
    int mhz=owner?groupMHz:info==null?0:info.getFrequency();
    if(!direct&&(main==null||!main.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)))
      return "Default Wi-Fi unavailable";
-   String text=label+" · "+(mhz>0?mhz+" MHz":"frequency unavailable");
-   text+=" · "+(info!=null&&info.getLinkSpeed()>0?info.getLinkSpeed()+" Mbps link":"link rate unavailable");
-   text+=" · "+(info!=null&&info.getRssi()>-127&&info.getRssi()<0?info.getRssi()+" dBm":"RSSI unavailable");
+   String text=owner?"Wi-Fi Direct group · requested "+(strict?"5 GHz":"automatic")+" / auto channel":label;
+   if(mhz>0){
+    int ch=Build.VERSION.SDK_INT>=31?android.net.wifi.ScanResult.convertFrequencyMhzToChannelIfSupported(mhz):
+       (mhz>=5000&&mhz<5925?(mhz-5000)/5:mhz==2484?14:mhz>=2412&&mhz<=2472?(mhz-2407)/5:-1);
+    text+=" · "+mhz+" MHz · channel "+speed(ch);
+    if(mhz<2500)text+=" · 2.4 GHz (slow link risk)";
+   }else text+=" · frequency unavailable (API)";
+   text+=" · width unavailable (API)";
+   if(info!=null){
+    int std=info.getWifiStandard();
+    text+=" · "+(std==4?"802.11n":std==5?"802.11ac":std==6?"802.11ax":std==8?"802.11be":"standard unavailable (API)");
+    text+=" · TX/RX "+speed(info.getTxLinkSpeedMbps())+"/"+speed(info.getRxLinkSpeedMbps())+" Mbps";
+    text+=" · max TX/RX "+speed(info.getMaxSupportedTxLinkSpeedMbps())+"/"+speed(info.getMaxSupportedRxLinkSpeedMbps())+" Mbps";
+    if(info.getRssi()>-127&&info.getRssi()<0)text+=" · "+info.getRssi()+" dBm";
+   }else text+=" · standard and local rates unavailable (API)";
    if(direct&&main!=null&&main.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&main.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&!active.equals(client))
      text+=" · Another Wi-Fi connection may share airtime. For a comparison, disconnect the router and retry.";
    return text;
@@ -57,14 +77,14 @@ final class DirectLink {
   try{
    wifi.requestGroupInfo(channel,g->{
     if(!id.equals(current)||stopped||!ownsGroup)return;
-    if(g==null||!g.isGroupOwner()||g.getFrequency()<=0){
+    if(g==null||!g.isGroupOwner()||(strict&&g.getFrequency()<=0)){
      if(tries>0)handler.postDelayed(()->checkGroup(id,tries-1),300);
      else failGroup(id,"Cannot confirm 5 GHz. Retry or use LAN.");
      return;
     }
     groupMHz=g.getFrequency();
-    if(groupMHz<5000||groupMHz>=5925){failGroup(id,"5 GHz unavailable. Retry or use LAN.");return;}
-    result(id,0,"");
+    if(strict&&(groupMHz<5000||groupMHz>=5925)){failGroup(id,"5 GHz unavailable. Retry or use LAN.");return;}
+    android.util.Log.i("MAXShare",radio());result(id,0,"");
    });
   }catch(RuntimeException e){failGroup(id,"Cannot verify hotspot frequency. Check Nearby Wi-Fi permission.");}
  }
@@ -105,11 +125,12 @@ final class DirectLink {
  }
  void host(JSONObject p,String id)throws Exception{
   if(wifi==null)throw new IOException("Wi-Fi Direct unavailable");channel=wifi.initialize(activity,activity.getMainLooper(),()->result(id,0,"Wi-Fi Direct channel closed"));
-  WifiP2pConfig cfg=new WifiP2pConfig.Builder().setNetworkName(p.getString("SSID")).setPassphrase(p.getString("Password")).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).build();
+  strict=activity.getSharedPreferences("radio",0).getBoolean("strict",true);
+  WifiP2pConfig cfg=new WifiP2pConfig.Builder().setNetworkName(p.getString("SSID")).setPassphrase(p.getString("Password")).setGroupOperatingBand(strict?WifiP2pConfig.GROUP_OWNER_BAND_5GHZ:WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build();
   wifi.createGroup(channel,cfg,new WifiP2pManager.ActionListener(){
    public void onSuccess(){if(id.equals(current)&&!stopped){ownsGroup=true;groupMHz=0;checkGroup(id,20);}}
    public void onFailure(int reason){
-    result(id,0,"5 GHz unavailable ("+reason+"). Disconnect router Wi-Fi or use LAN.");
+    result(id,0,"Hotspot unavailable ("+reason+"). Disconnect router Wi-Fi or use LAN.");
    }
   });
  }

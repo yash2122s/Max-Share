@@ -247,6 +247,12 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 	switch cmd {
 	case "qrHost", "qrJoin", "qrStatus", "qrStop":
 		return a.qrAction(ctx, cmd, in)
+	case "storageAB":
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.cfg.Writeback = in.Action == "on"
+		a.cfg.Preallocate = in.Value == "on"
+		return true, a.save()
 	case "state":
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -275,6 +281,14 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 			}
 		}
 		active := a.sessionPeerLocked()
+		status := ""
+		if s := a.direct; s != nil {
+			if s.Failure != "" {
+				status = "Direct unavailable. " + s.Failure
+			} else if s.swapped && active == "" {
+				status = "Changing hotspot host. Approve Android Wi-Fi connection."
+			}
+		}
 		route := ""
 		if active != "" {
 			route = "Direct host"
@@ -287,8 +301,8 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		}
 		sort.Slice(pending, func(i, k int) bool { return pending[i].Created.After(pending[k].Created) })
 		return map[string]any{
-			"name":       a.cfg.Name,
-			"activePeer": active, "activeRoute": route,
+			"name":        a.cfg.Name,
+			"initialHost": active != "" && a.direct.Plan.Host && !a.direct.swapped && time.Since(a.direct.Started) < 3*time.Minute, "writeback": a.cfg.Writeback, "preallocate": a.cfg.Preallocate, "routeStatus": status, "activePeer": active, "activeRoute": route,
 			"peers":      peers,
 			"jobs":       jobs,
 			"seen":       seen,
@@ -355,6 +369,12 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		delete(a.cfg.Peers, in.Peer)
+		delete(a.cfg.Scores, in.Peer)
+		for key, g := range a.grants {
+			if g.Peer == in.Peer {
+				delete(a.grants, key)
+			}
+		}
 		for _, j := range a.cfg.Jobs {
 			if j.Peer == in.Peer && j.cancel != nil {
 				j.State = "Paused"
@@ -484,6 +504,10 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		return nil, errors.New("pair a device first")
 	}
 	switch cmd {
+	case "reverse":
+		return true, a.reverse(ctx, p)
+	case "link":
+		return a.link(ctx, p, in)
 	case "verify":
 		vctx, vcancel := context.WithTimeout(ctx, 5*time.Second)
 		defer vcancel()
@@ -502,7 +526,7 @@ func (a *Engine) action(ctx context.Context, cmd string, in Input) (any, error) 
 		if len(items) == 0 && in.Path != "" {
 			items = []string{in.Path}
 		}
-		granted, e := a.registerGrant(items)
+		granted, e := a.registerGrant(items, p.ID)
 		if e != nil {
 			return nil, e
 		}
@@ -684,7 +708,8 @@ func main() {
 	}
 	a.port = ln.Addr().(*net.TCPAddr).Port
 	server := http.Server{Handler: http.HandlerFunc(a.remote), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 60 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{a.cert}, ClientAuth: tls.RequireAnyClientCert}}
-	go server.Serve(tls.NewListener(ln, server.TLSConfig))
+	server.ConnContext = socketContext
+	go server.Serve(tls.NewListener(measuredListener{ln}, server.TLSConfig))
 	go a.discovery()
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {

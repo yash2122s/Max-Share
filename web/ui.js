@@ -659,6 +659,7 @@ window.onFilesPicked = uris => {
 
 $('sendConfirmBtn').onclick = run(async () => {
   if (!sendPeer) throw Error('Select a receiver first');
+  if (comparing || state.routeStatus && sendPeer.direct) throw Error('Wait for the direct connection or reconnect.');
   const items = Array.from(pickSelected.values());
   if (!items.length) throw Error('Select at least one file or folder');
   let totalBytes = 0;
@@ -954,6 +955,12 @@ function renderJobs(jobs) {
       diag.append(line);
       diag.open = j.State === 'Transferring' || j.State === 'Reconnecting';
     }
+    if(linkData && j.Peer===linkData.peer && j.State==='Transferring'){
+      const timing=document.createElement('small');
+      timing.textContent='Sender · '+((j.Outgoing?linkData.local:linkData.remote).Sender || 'sampling');
+      timing.style.display='block';
+      diag.append(timing);
+    }
     card.append(meta, ...controls, pr, diag);
     host.append(card);
   }
@@ -982,6 +989,11 @@ async function refresh() {
     }
   }
   const device = activeDevice();
+  $('routeAlert').hidden = !state.routeStatus;
+  $('routeAlert').textContent=state.routeStatus||'';
+  if(!storageInit){$('smooth').checked=!!state.writeback;$('reserve').checked=!!state.preallocate;storageInit=true;}
+  if(device && native?.capabilities) updateLink(device);
+  else {linkData=null; $('otherRadio').textContent=state.routeStatus || (device?state.activeRoute:'');if(!device)attempted='';}
   if (device) qrActive = true;
   $('endDirect').hidden = !qrActive;
   $('sendMore').hidden = $('sendBackFiles').hidden = !device;
@@ -1166,6 +1178,71 @@ window.folderChosen = (field, path) => {
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+
+let linkData, linkBusy=false, storageInit=false, comparing=false, attempted='';
+$('strict').checked=getNativeStatus()?.strict!==false;
+$('strict').onchange=()=>native.action($('strict').checked?'strict-on':'strict-off');
+$('smooth').onchange=$('reserve').onchange=run(()=>api('storageAB',{Action:$('smooth').checked?'on':'off',Value:$('reserve').checked?'on':'off'}));
+$('role').value=localStorage.hostRole||'auto';
+$('role').onchange=()=>{localStorage.hostRole=$('role').value;};
+const linkRequest=(p,Action='')=>api('link',{Peer:p.ID,Action,Value:JSON.stringify({...JSON.parse(native.capabilities()),Role:$('role').value,Radio:native.radio()})});
+function idleLink(){
+ return !state.pending?.length&&!state.jobs.some(j=>['Transferring','Queued','Reconnecting','Waiting for receiver'].includes(j.State))&&$('sendWaitingAccept').hidden;
+}
+async function updateLink(p){
+ if(linkBusy||comparing)return;
+ linkBusy=true;
+ try{
+  const d=await linkRequest(p);
+  if(state.activePeer!==p.ID)return;
+  linkData={...d,peer:p.ID};
+  const {local:l,remote:r,scores:c}=d;
+  const fmt=n=>n?n.toFixed(2)+' MB/s':'untested';
+  const caps=v=>v.Model+' · bands '+(v.Five?'5 GHz ':'')+(v.Six?'6 GHz ':'')+(v.AX?'Wi-Fi 6':'')+' · AP support unavailable (API)';
+  $('roleInfo').textContent='Selected host · '+(d.here?'this phone':p.Name)+' · TCP here '+fmt(c.Here)+' / there '+fmt(c.There)+' · '+caps(l)+' / '+caps(r);
+  $('otherRadio').textContent=state.activeRoute+' · Peer · '+(r.Radio||'waiting for radio data');
+  if(state.initialHost&&r.Model&&attempted!==p.ID&&idleLink()){
+   attempted=p.ID;
+   if(!d.here)await switchHost(p);
+  }
+ }catch(e){linkData=null;$('otherRadio').textContent='Peer telemetry unavailable · '+e.message;}
+ finally{linkBusy=false;}
+}
+async function switchHost(p){
+ if(!idleLink())throw Error('Finish pending transfers first');
+ $('phase').textContent='Switching host…';
+ await api('reverse',{Peer:p.ID});
+ toast('Changing host. Approve the Wi-Fi connection.');
+ $('phase').textContent='Approve Wi-Fi and wait for reconnection.';
+}
+$('applyRole').onclick=run(async()=>{
+ const p=activeDevice();if(!p)throw Error('Pair first');
+ const d=await linkRequest(p);
+ if(d.here!==d.local.Host)await switchHost(p);else toast('Selected host already active');
+});
+$('calibrate').onclick=run(async()=>{
+ const p=activeDevice();
+ if(!p||!linkData?.remote.Model||!idleLink())throw Error('Connect two idle Android phones first');
+ comparing=true;
+ $('applyRole').disabled=$('calibrate').disabled=true;
+ try{
+  $('phase').textContent='Testing first host…';
+  const a=await linkRequest(p,'calibrate');
+  await switchHost(p);
+  for(let i=0;i<120;i++){
+   await new Promise(resolve=>setTimeout(resolve,1000));
+   if(state.activePeer!==p.ID||state.initialHost||state.routeStatus)continue;
+   let d;try{d=await linkRequest(p);}catch{continue}
+   if(d.local.Host===a.local.Host)continue;
+   $('phase').textContent='Testing second host…';
+   const b=await linkRequest(p,'calibrate');
+   $('phase').textContent='TCP · first '+a.local.Score.toFixed(2)+' / second '+b.local.Score.toFixed(2)+' MB/s. Faster host · '+(b.scores.Here>b.scores.There?'this phone':p.Name)+'. Use Apply host to switch.';
+   return;
+  }
+  throw Error('Host switch timed out. Reconnect and retry.');
+ }catch(e){$('phase').textContent=e.message;}
+ finally{comparing=false;$('applyRole').disabled=$('calibrate').disabled=false;}
+});
 
 async function poll() {
   try { await refresh(); } catch (e) { toast(e.message); }

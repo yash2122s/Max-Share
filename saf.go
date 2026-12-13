@@ -20,6 +20,8 @@ import (
 )
 
 type Grant struct {
+	Peer  string
+	Until time.Time
 	Token string
 	Items map[string]string // itemKey -> absolute filesystem path or content:// URI
 }
@@ -73,12 +75,12 @@ func (a *Engine) bridgeRequest(method, route string, q url.Values) (*http.Respon
 	return resp, nil
 }
 
-func (a *Engine) registerGrant(rawPaths []string) ([]string, error) {
+func (a *Engine) registerGrant(rawPaths []string, peer string) ([]string, error) {
 	if len(rawPaths) == 0 {
 		return nil, errors.New("select at least one file or folder")
 	}
 	tok := token(16)
-	g := &Grant{Token: tok, Items: map[string]string{}}
+	g := &Grant{Peer: peer, Until: time.Now().Add(24 * time.Hour), Token: tok, Items: map[string]string{}}
 	out := make([]string, 0, len(rawPaths))
 	for i, raw := range rawPaths {
 		raw = strings.TrimSpace(raw)
@@ -120,7 +122,17 @@ func (a *Engine) registerGrant(rawPaths []string) ([]string, error) {
 		if a.grants == nil {
 			a.grants = map[string]*Grant{}
 		}
+		for k, old := range a.grants {
+			if time.Now().After(old.Until) {
+				delete(a.grants, k)
+			}
+		}
 		a.grants[tok] = g
+		if e := a.save(); e != nil {
+			delete(a.grants, tok)
+			a.mu.Unlock()
+			return nil, e
+		}
 		a.mu.Unlock()
 	}
 	if len(out) == 0 {
@@ -129,7 +141,7 @@ func (a *Engine) registerGrant(rawPaths []string) ([]string, error) {
 	return out, nil
 }
 
-func (a *Engine) resolveGrant(s string) (target string, rel string, ok bool) {
+func (a *Engine) resolveGrant(s, peer string) (target string, rel string, ok bool) {
 	parts := strings.SplitN(s, "/", 4)
 	if len(parts) < 3 || parts[0] != "grant" {
 		return "", "", false
@@ -138,7 +150,7 @@ func (a *Engine) resolveGrant(s string) (target string, rel string, ok bool) {
 	a.mu.Lock()
 	g := a.grants[tok]
 	a.mu.Unlock()
-	if g == nil {
+	if g == nil || g.Peer != peer || time.Now().After(g.Until) {
 		return "", "", false
 	}
 	t, exists := g.Items[key]
@@ -152,7 +164,7 @@ func (a *Engine) resolveGrant(s string) (target string, rel string, ok bool) {
 }
 
 func (a *Engine) serveGranted(w http.ResponseWriter, r *http.Request, s string) {
-	target, rel, ok := a.resolveGrant(s)
+	target, rel, ok := a.resolveGrant(s, fingerprint(r.TLS.PeerCertificates[0].Raw))
 	if !ok {
 		http.Error(w, "grant expired or unknown", 404)
 		return
@@ -322,7 +334,7 @@ func (a *Engine) serveBridge(w http.ResponseWriter, r *http.Request, uri, rel st
 		bp := transferBufPool.Get().(*[]byte)
 		buf := *bp
 		defer transferBufPool.Put(bp)
-		io.CopyBuffer(w, resp.Body, buf)
+		io.CopyBuffer(w, source(w, resp.Body), buf)
 	}
 }
 

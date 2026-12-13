@@ -55,7 +55,7 @@ func serveChunk(w http.ResponseWriter, r *http.Request, f *os.File, size int64) 
 	bp := transferBufPool.Get().(*[]byte)
 	buf := *bp
 	defer transferBufPool.Put(bp)
-	_, e = io.CopyBuffer(w, io.NewSectionReader(f, offset, n), buf)
+	_, e = io.CopyBuffer(w, source(w, io.NewSectionReader(f, offset, n)), buf)
 	return e
 }
 
@@ -199,6 +199,16 @@ func (a *Engine) run(j *Job) {
 	}
 	for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
 		p, ok := a.peer(j.Peer)
+		if j.Mode == "Direct Hotspot" {
+			a.mu.Lock()
+			s := a.direct
+			valid := s != nil && s.Peer == j.Peer && s.Addr != "" && s.Addr == p.Addr && s.Failure == ""
+			a.mu.Unlock()
+			if !valid {
+				err = errors.New("Direct hotspot lost. LAN fallback blocked. Reconnect and resume.")
+				return
+			}
+		}
 		if !ok {
 			err = errors.New("device trust revoked")
 			return
@@ -418,11 +428,15 @@ func (a *Engine) fetchFile(ctx context.Context, j *Job, p Peer, root, stage *os.
 		return errors.New("partial file exceeds source size")
 	}
 	a.mu.Lock()
+	prealloc := a.cfg.Preallocate
 	j.Bytes += offset
 	a.mu.Unlock()
 	block := int64(8 << 20)
 	var buf []byte
 	if t.m.Size-offset >= 16<<20 {
+		if prealloc {
+			reserve(f, t.m.Size)
+		}
 		if e := a.fetchParallel(ctx, j, p, f, t.s, offset, t.m.Size); e != nil {
 			return e
 		}
@@ -515,6 +529,7 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterA
 	prefix := writePrefix{next: offset, done: make(map[int64]int64)}
 	sample := turboSample{start: time.Now()}
 	a.mu.Lock()
+	smooth := a.cfg.Writeback
 	j.Turbo = TurboStats{Streams: workers, Retries: j.Turbo.Retries}
 	a.mu.Unlock()
 	for range workers {
@@ -541,6 +556,7 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterA
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
+				schedule := smooth
 				for b := range writes {
 					if pctx.Err() != nil {
 						return
@@ -554,6 +570,14 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterA
 					if nw != len(b.data) {
 						setErr(io.ErrShortWrite)
 						return
+					}
+					if schedule && (b.pos-offset+int64(nw))%(128<<20) == 0 {
+						if file, ok := f.(*os.File); ok {
+							if err := file.Sync(); err != nil {
+								setErr(err)
+								return
+							}
+						}
 					}
 					elapsed := time.Since(start)
 					a.mu.Lock()

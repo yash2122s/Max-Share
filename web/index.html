@@ -59,6 +59,7 @@
       <button id="openNetwork">Wi-Fi settings</button>
       <button id="keepNetwork">Continue</button>
     </div>
+    <p id="routeAlert" role="status" hidden></p>
     <!-- HOME -->
     <section id="home" class="card">
       <div class="home-hero">
@@ -218,7 +219,7 @@
     <!-- TRANSFERS -->
     <section id="transfers" class="card" hidden>
       <h2>Transfers</h2>
-      <p id="liveRadio" hidden></p>
+      <p id="otherRadio" class="muted"></p><p id="liveRadio" hidden></p>
       <p class="muted">Live progress and completed transfer history.</p>
       <div class="bar">
         <button id="sendMore" class="primary" hidden>Send files</button>
@@ -276,6 +277,15 @@
           <input id="share">
         </label>
         <div id="android" hidden>
+          <h3>Hotspot host</h3>
+          <select id="role" aria-label="Host"><option value="auto">Automatic</option><option value="here">Host: this phone</option><option value="there">Host: other phone</option></select>
+          <p id="roleInfo">Pair two Android phones to compare roles.</p>
+          <div class="bar"><button id="applyRole">Apply host</button><button id="calibrate">Test both hosts</button></div>
+          <p id="phase" role="status"></p>
+          <p>Keep both apps open. Approve the Wi-Fi switch. Each role downloads 96 MiB of generated TCP data on this phone.</p>
+          <label><input type="checkbox" id="strict"> Require 5 GHz on next group</label>
+          <label><input type="checkbox" id="smooth"> Test periodic sync every 128 MiB</label>
+          <label><input type="checkbox" id="reserve"> Test preallocation (Android arm64)</label>
           <label><input type="checkbox" id="latency"> Request low-latency Wi-Fi during transfers</label>
           <p class="muted">Off by default. For speed comparisons, change this before starting a transfer. If another Wi-Fi network is active, disconnect from the router while keeping Wi-Fi on.</p>
           <button id="wifiSettings" class="ghost">Wi-Fi settings</button>

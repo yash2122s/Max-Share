@@ -31,9 +31,11 @@ public class Hub extends Service {
       }
       if (active && !transferLock.isHeld()) transferLock.acquire();
       if (!active && transferLock != null && transferLock.isHeld()) transferLock.release();
-      lockState = active ? "low latency requested" : (enabled ? "idle" : "off");
+      String next="API "+Build.VERSION.SDK_INT+" · "+(active?(transferLock.isHeld()?"LOW_LATENCY held":"acquire failed"):(enabled?"idle":"off (setting)"));
+      if(!next.equals(lockState)) android.util.Log.i("MAXShare",next);
+      lockState=next;
     } catch (RuntimeException unavailable) {
-      lockState = "unavailable";
+      lockState = "API "+Build.VERSION.SDK_INT+" lock failed "+unavailable;android.util.Log.w("MAXShare",lockState);
     }
   }
   final Handler handler = new Handler(Looper.getMainLooper());

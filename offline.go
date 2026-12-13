@@ -46,6 +46,7 @@ func (a *Engine) startOffline(peer string, p directPlan) (*directSession, error)
 	if p.Host {
 		s.Invitation = token(24)
 	}
+	a.info = Link{}
 	a.direct = s
 	go a.configure(ctx, s)
 	return s, nil
