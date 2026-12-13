@@ -17,11 +17,12 @@ public class Hub extends Service {
   PowerManager.WakeLock wake;
   WifiManager.WifiLock transferLock;
   FileObserver activityObserver;
-  static volatile String lockState = "idle";
+  static volatile String lockState = "off";
 
   void updateLock() {
     try {
-      boolean active = engine != null && engine.isAlive()
+      boolean enabled = getSharedPreferences("radio", MODE_PRIVATE).getBoolean("latency", false);
+      boolean active = enabled && engine != null && engine.isAlive()
           && new File(getFilesDir(), "wifi-active").exists();
       if (active && transferLock == null) {
         transferLock = getSystemService(WifiManager.class).createWifiLock(
@@ -30,7 +31,7 @@ public class Hub extends Service {
       }
       if (active && !transferLock.isHeld()) transferLock.acquire();
       if (!active && transferLock != null && transferLock.isHeld()) transferLock.release();
-      lockState = active ? "low latency requested" : "idle";
+      lockState = active ? "low latency requested" : (enabled ? "idle" : "off");
     } catch (RuntimeException unavailable) {
       lockState = "unavailable";
     }

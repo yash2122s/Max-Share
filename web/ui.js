@@ -886,7 +886,8 @@ function renderJobs(jobs) {
     if (stats && (stats.Streams || stats.Retries)) {
       const line = document.createElement('small');
       line.textContent = 'Fixed workers · ' + stats.Streams + ' · Retries ' + stats.Retries +
-        ' · Peak read wait ' + stats.ReadMS + ' ms · Peak write ' + stats.WriteMS + ' ms · ' +
+        ' · Slowest 1 MiB read ' + stats.ReadMS + ' ms · Peak write ' + stats.WriteMS + ' ms · ' +
+        (stats.BlockedPct == null ? '' : 'Write queue wait ' + stats.BlockedPct + '% of reader time · ') +
         (stats.Hint || 'Sampling…');
       line.style.display = 'block';
       diag.append(line);
@@ -1051,6 +1052,9 @@ for (const id of ['storage', 'network']) {
 
 if (native) {
   $('android').hidden = false;
+  $('latency').checked = !!getNativeStatus()?.latency;
+  $('latency').onchange = () => native.action($('latency').checked ? 'latency-on' : 'latency-off');
+  $('wifiSettings').onclick = () => native.action('wifi-panel');
   $('scan').hidden = false;
   $('folder-inbox').hidden = false;
   for (const id of ['access', 'boot', 'folder-share', 'folder-inbox', 'scan']) {

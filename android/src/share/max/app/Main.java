@@ -150,6 +150,7 @@ public class Main extends Activity {
               || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                   == PackageManager.PERMISSION_GRANTED;
       JSONObject st = storage.getStorageStatus();
+      st.put("latency", getSharedPreferences("radio", MODE_PRIVATE).getBoolean("latency", false));
       st.put("wifiEnabled", wifi != null && wifi.isWifiEnabled());
       st.put("nearbyGranted", checkSelfPermission(nearbyPerm) == PackageManager.PERMISSION_GRANTED);
       st.put("notificationsGranted", notifyOk);
@@ -169,6 +170,11 @@ public class Main extends Activity {
 
   void perform(String s) {
     try {
+      if (s.equals("latency-on") || s.equals("latency-off")) {
+        getSharedPreferences("radio", MODE_PRIVATE).edit()
+            .putBoolean("latency", s.equals("latency-on")).apply();
+        return;
+      }
       if(s.equals("bt-stop")){nearby.stop();return;}
       if(s.startsWith("bt-start:")){nearby.start(s.substring(9));return;}
       if(s.startsWith("bt-connect:")){nearby.connect(s.substring(11));return;}

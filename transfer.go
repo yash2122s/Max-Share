@@ -521,10 +521,52 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterA
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			bp := transferBufPool.Get().(*[]byte)
-			buf := *bp
-			defer transferBufPool.Put(bp)
-
+			// One block writing, two queued and one being read per stream.
+			// FIFO handoff of block 4 cannot finish until the writer has finished
+			// block 1. Only then may its buffer be filled again.
+			var buffers [4]*[]byte
+			for i := range buffers {
+				buffers[i] = transferBufPool.Get().(*[]byte)
+				defer transferBufPool.Put(buffers[i])
+			}
+			next := 0
+			var previousWait time.Duration
+			type block struct {
+				data []byte
+				pos  int64
+				read time.Duration
+				wait time.Duration
+			}
+			writes := make(chan block, len(buffers)-2)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for b := range writes {
+					if pctx.Err() != nil {
+						return
+					}
+					start := time.Now()
+					nw, we := f.WriteAt(b.data, b.pos)
+					if we != nil {
+						setErr(we)
+						return
+					}
+					if nw != len(b.data) {
+						setErr(io.ErrShortWrite)
+						return
+					}
+					elapsed := time.Since(start)
+					a.mu.Lock()
+					now := time.Now()
+					prefix.add(b.pos, int64(nw))
+					sample.queue(b.read, b.wait)
+					sample.observe(&j.Turbo, now, b.read, elapsed)
+					j.Bytes += int64(nw)
+					j.meter.add(now, int64(nw))
+					a.mu.Unlock()
+				}
+			}()
+			defer func() { close(writes); <-done }()
 			for c := range ch {
 				if pctx.Err() != nil {
 					return
@@ -542,35 +584,22 @@ func (a *Engine) fetchParallel(ctx context.Context, j *Job, p Peer, f io.WriterA
 				pos := c.off
 				rem := c.n
 				for rem > 0 {
-					toRead := int64(len(buf))
-					if rem < toRead {
-						toRead = rem
-					}
+					buf := *buffers[next]
 					start := time.Now()
-					nr, re := io.ReadFull(r.Body, buf[:toRead])
+					nr, re := io.ReadFull(r.Body, buf[:min(int64(len(buf)), rem)])
 					if nr > 0 {
-						readDone := time.Now()
-						nw, we := f.WriteAt(buf[:nr], pos)
-						if we != nil {
+						ready := time.Now()
+						b := block{buf[:nr], pos, ready.Sub(start), previousWait}
+						select {
+						case writes <- b:
+							previousWait = time.Since(ready)
+							next = (next + 1) % len(buffers)
+							pos += int64(nr)
+							rem -= int64(nr)
+						case <-pctx.Done():
 							r.Body.Close()
-							setErr(we)
 							return
 						}
-						if nw != nr {
-							r.Body.Close()
-							setErr(io.ErrShortWrite)
-							return
-						}
-						now := time.Now()
-						a.mu.Lock()
-						prefix.add(pos, int64(nw))
-						sample.observe(&j.Turbo, now, readDone.Sub(start), now.Sub(readDone))
-						j.Bytes += int64(nw)
-						j.meter.add(time.Now(), int64(nw))
-						a.mu.Unlock()
-						pos += int64(nw)
-						rem -= int64(nw)
-
 					}
 					if re != nil {
 						r.Body.Close()
